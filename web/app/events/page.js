@@ -33,7 +33,8 @@ export default async function Events({ searchParams }) {
           <td>{item.announcement_time_known === false
             ? <>{date.format(new Date(item.published_at))}<small>挂网时刻未知</small></>
             : time.format(new Date(item.published_at))}</td>
-          <td>{item.security_name}<small>{item.security_code}</small></td>
+          <td>{item.security_name}<small>{item.security_code}</small>
+            {item.code_needs_review && <small>代码待核实</small>}</td>
           <td><a href={item.official_url} target="_blank" rel="noreferrer">{item.title}</a></td>
           <td>{item.topic === "share_buyback" ? "回购" : "其他"}</td>
         </tr>

@@ -13,9 +13,9 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def security_code(code: str) -> str:
-    """为沪深北股票的六位代码加后缀，没核实过的号段报错。"""
-    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
-        raise ValueError(f"证券代码不是六位数字：{code!r}")
+    """给已识别的六位证券代码加交易所后缀，其余来源代码保留原样。"""
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return code
     if code[0] in "03":
         return code + ".SZ"
     if code[0] == "6":
@@ -27,7 +27,7 @@ def security_code(code: str) -> str:
         return code + ".SH"
     if code.startswith("200"):
         return code + ".SZ"
-    raise ValueError(f"证券代码的交易所待核实：{code}")
+    return code
 
 
 def announced_time(milliseconds: int) -> datetime:

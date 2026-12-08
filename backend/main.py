@@ -16,6 +16,9 @@ from psycopg.types.json import Jsonb
 
 from backend import dashboard
 from backend.buyback import FIELDS, MONEY_FIELDS, verify_extraction
+from backend.catalog.pdf_volume import VolumeUnavailable, open_pdf_root, require_pdf_volume
+from backend.catalog.rules import announced_time
+from backend.catalog.source import Archive, read_archive
 
 app = FastAPI(title="A 股事件投研工作台", version="0.1.0")
 app.include_router(dashboard.router)
@@ -49,7 +52,8 @@ def announcements(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, g
     with connection() as conn:
         items = conn.execute(
             """
-            SELECT announcement_id, security_code, security_name, title, topic, official_url,
+            SELECT announcement_id, security_code, security_name, exchange, code_needs_review,
+                   title, topic, official_url,
                    announced_at AS published_at, announcement_time_known, available_at
             FROM raw_announcements
             ORDER BY announced_at DESC, announcement_id DESC
@@ -68,25 +72,34 @@ def system_prompt():
 
 
 def archive_pages(item):
-    if not item["local_path"] or not item["sha256"]:
-        raise HTTPException(409, "此公告尚未归档原件")
-    root = Path(os.environ["DATA_DIR"]).resolve()
-    relative = Path(item["local_path"])
-    path = (root / relative).resolve()
-    if relative.is_absolute() or not path.is_relative_to(root):
-        raise HTTPException(409, "原件路径超出归档目录")
-
     try:
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
-                raise HTTPException(409, "原件的 SHA-256 与目录记录不一致")
-            stream.seek(0)
-            with pdfplumber.open(stream) as pdf:
-                pages = [page.extract_text() or "" for page in pdf.pages]
-    except HTTPException:
+        with open_pdf_root() as root_fd:
+            if not item["local_path"] or not item["sha256"]:
+                raise HTTPException(409, "此公告尚未归档原件")
+            archive = Archive(item["local_path"], item["sha256"])
+            year = announced_time(item["announcement_time_ms"]).year
+            with read_archive(root_fd, archive, year) as stream:
+                return pdf_text(stream, archive.sha256)
+    except VolumeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        # 读文件时断开挂载也按缺盘报告，盘仍在才报告单个原件不可读。
+        try:
+            require_pdf_volume()
+        except VolumeUnavailable as missing:
+            raise HTTPException(503, str(missing)) from missing
+        raise HTTPException(409, "无法读取归档原件，请核对外盘上的年份目录和文件") from exc
+
+
+def pdf_text(stream, sha256):
+    try:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
+            raise HTTPException(409, "原件的 SHA-256 与目录记录不一致")
+        stream.seek(0)
+        with pdfplumber.open(stream) as pdf:
+            pages = [page.extract_text() or "" for page in pdf.pages]
+    except (HTTPException, OSError):
         raise
-    except OSError as exc:
-        raise HTTPException(409, "无法读取归档原件") from exc
     except Exception as exc:
         # 截断、加密或损坏的原件可能触发底层解析库的不同异常。
         raise HTTPException(422, "原件无法解析成带页码的文本") from exc
@@ -148,7 +161,7 @@ def extract(announcement_id: str, request: Request):
     with connection() as conn:
         item = conn.execute(
             """
-            SELECT announcement_id, security_code, topic, local_path, sha256
+            SELECT announcement_id, security_code, code_needs_review, topic, local_path, sha256, announcement_time_ms
             FROM raw_announcements WHERE announcement_id = %s
             """,
             (announcement_id,),
@@ -157,6 +170,12 @@ def extract(announcement_id: str, request: Request):
         raise HTTPException(404, "找不到这份公告")
     if item["topic"] != "share_buyback":
         raise HTTPException(422, "这份公告未进入回购主题")
+    if item["code_needs_review"]:
+        raise HTTPException(409, "证券代码待核实，确认交易所后可抽取回购事件")
+    try:
+        require_pdf_volume()
+    except VolumeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
     prompt = system_prompt()
     pages = archive_pages(item)
     model, result = call_gateway(prompt, pages, request.state.trace_id)

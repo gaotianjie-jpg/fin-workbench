@@ -6,6 +6,7 @@ from importlib.util import find_spec
 from unittest.mock import MagicMock, patch
 
 from backend.buyback import FIELDS
+from backend.catalog.pdf_volume import VolumeUnavailable
 
 
 @unittest.skipUnless(
@@ -24,6 +25,7 @@ class ExtractionApiTests(unittest.TestCase):
         self.raw = {
             "announcement_id": "demo-1",
             "security_code": "000000.SZ",
+            "code_needs_review": False,
             "topic": "share_buyback",
         }
         read = MagicMock()
@@ -36,6 +38,7 @@ class ExtractionApiTests(unittest.TestCase):
         )
         self.prompt = self.stack.enter_context(patch.object(main, "PROMPT"))
         self.prompt.read_text.return_value = "学习者编写的测试提示词"
+        self.require_volume = self.stack.enter_context(patch.object(main, "require_pdf_volume"))
         self.stack.enter_context(
             patch.object(main, "archive_pages", return_value=["回购不超过1万元。"])
         )
@@ -56,11 +59,26 @@ class ExtractionApiTests(unittest.TestCase):
         self.assertEqual(record["security_code"], "000000.SZ")
         self.assertNotIn("available_at", record)
 
+    def test_unverified_code_stops_before_gateway(self):
+        self.raw.update(security_code="910001", code_needs_review=True)
+        response = self.client.post("/announcements/demo-1/extract")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("代码待核实", response.json()["detail"])
+        self.gateway.assert_not_called()
+
     def test_placeholder_stops_before_gateway(self):
         self.prompt.read_text.return_value = "【占位】第 2 课写"
         self.assertEqual(self.client.post("/announcements/demo-1/extract").status_code, 409)
         self.gateway.assert_not_called()
         self.assertEqual(self.connect.call_count, 1)
+
+    def test_missing_volume_returns_503_before_prompt_or_gateway(self):
+        self.require_volume.side_effect = VolumeUnavailable()
+        response = self.client.post("/announcements/demo-1/extract")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"], "请插上 Lexar 外置盘")
+        self.prompt.read_text.assert_not_called()
+        self.gateway.assert_not_called()
 
     def test_bad_evidence_stops_before_insert(self):
         self.fields["amount_upper"]["quote"] = "回购不超过9万元。"

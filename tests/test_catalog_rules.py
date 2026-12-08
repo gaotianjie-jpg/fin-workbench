@@ -76,7 +76,7 @@ class CodeTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(security_code(code), code + "." + suffix)
 
-    def test_unknown_or_non_stock(self):
+    def test_unrecognized_code_keeps_original_text(self):
         for code in ("910000", "210000", "500000", "700000", "100000", "1", "Ａ０００００"):
-            with self.subTest(code=code), self.assertRaises(ValueError):
-                security_code(code)
+            with self.subTest(code=code):
+                self.assertEqual(security_code(code), code)

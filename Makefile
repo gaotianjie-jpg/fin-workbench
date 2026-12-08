@@ -1,9 +1,12 @@
 COMPOSE ?= docker compose
 PYTHON ?= python3
 PDF ?= none
-export START END PDF
+PDF_ARCHIVE_DIR ?= /Volumes/Lexar/fin-workbench-data/pdfs
+PGDATA_IMAGE ?= /Volumes/Lexar/fin-workbench-data/pgdata.sparseimage
+PGDATA_MOUNT ?= /Volumes/fw-pgdata
+export START END PDF PDF_ARCHIVE_DIR
 .DEFAULT_GOAL := up
-.PHONY: up down bootstrap test test-db eval ingest-catalog recompute-available backup restore
+.PHONY: up down mount-data safe-stop bootstrap test test-db eval ingest-catalog verify-catalog recompute-available backup restore
 
 # 初始化数据库并启动五个服务。
 up: bootstrap
@@ -12,11 +15,24 @@ up: bootstrap
 down:
 	$(COMPOSE) down
 
+# 挂上外置盘里放数据库的磁盘映像；盘没插就报错，不在本机另建空库。
+mount-data:
+	@if [ -d "$(PGDATA_MOUNT)/postgres" ] && mount | grep -q " on $(PGDATA_MOUNT) "; then exit 0; fi; \
+	if [ ! -f "$(PGDATA_IMAGE)" ]; then echo '请插上 Lexar 外置盘：找不到 $(PGDATA_IMAGE)'; exit 3; fi; \
+	diskutil image attach --mountOptions owners "$(PGDATA_IMAGE)" >/dev/null 2>&1 || hdiutil attach -owners on "$(PGDATA_IMAGE)" >/dev/null; \
+	mount | grep -q " on $(PGDATA_MOUNT) " || { echo '映像没挂上：$(PGDATA_MOUNT)'; exit 3; }
+
+# 拔外置盘之前运行：先正常关掉全部服务，再卸载放数据库的映像。
+safe-stop:
+	$(COMPOSE) down
+	@if mount | grep -q " on $(PGDATA_MOUNT) "; then hdiutil detach "$(PGDATA_MOUNT)" >/dev/null && echo '数据库映像已卸载，现在可以推出 Lexar。'; fi
+
 # 等数据库就绪后执行迁移，再等待全部服务健康。
-bootstrap:
+bootstrap: mount-data
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) -f compose.yaml -f infra/migrate.yaml run --build --rm --no-deps backend alembic upgrade head
-	$(COMPOSE) up --build -d --wait
+	@pdf_flags="$$( $(PYTHON) -m backend.catalog.pdf_volume )" || exit $$?; \
+	$(COMPOSE) -f compose.yaml $$pdf_flags up --build -d --wait
 
 # 用当前解释器运行离线测试，可用 PYTHON 选定环境。
 test:
@@ -39,7 +55,14 @@ eval:
 # 采集指定日期范围的目录，PDF 可选 none、buyback 或 all。
 ingest-catalog:
 	@test -n "$$START" && test -n "$$END" || { echo '请设置 START=起日 END=止日，格式为 YYYY-MM-DD'; exit 2; }
+	@if [ "$$PDF" != none ]; then $(PYTHON) -m backend.catalog.pdf_volume --required >/dev/null || exit $$?; fi
 	$(COMPOSE) exec -T backend python -m backend.catalog --start "$$START" --end "$$END" --pdf "$$PDF"
+
+# 核对已入库日期；指定 START 和 END 可逐日检查整个区间，包括库中为空的日期。
+verify-catalog:
+	@set -- --verify; \
+	if [ -n "$$START$$END" ]; then set -- "$$@" --start "$$START" --end "$$END"; fi; \
+	$(COMPOSE) exec -T backend python -m backend.catalog "$$@"
 
 # 备份从第 10 课开始。
 backup:

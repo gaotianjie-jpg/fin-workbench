@@ -6,6 +6,8 @@ from decimal import Decimal
 from unittest import SkipTest, TestCase
 from uuid import uuid4
 
+from backend.catalog.__main__ import CatalogStore
+from backend.catalog.ingest import catalog_row
 from backend.catalog.recompute import recompute
 from backend.catalog.rules import TradingCalendar
 from backend.ledger import LedgerEntry, compute_hash
@@ -47,6 +49,66 @@ class StorageIntegrationTests(TestCase):
             ) VALUES (%s, '000000.SZ', %s, 'v1', '示例', %s, '{}')
             ON CONFLICT DO NOTHING RETURNING id
         """, (announcement_id, first_plan_date, available)).fetchone()[0]
+
+    def test_unknown_code_queue_follows_catalog(self):
+        announcement = {
+            "announcementId": self.prefix, "secCode": "910001", "secName": "示例科技",
+            "announcementTitle": "回购进展", "announcementTime": int(self.start.timestamp()) * 1000,
+            "adjunctUrl": "archive/example.pdf",
+        }
+        calendar = TradingCalendar.load()
+        rows = [
+            catalog_row(announcement, calendar),
+            catalog_row(dict(announcement, announcementId=self.prefix + "-b", secCode="200001"), calendar),
+        ]
+        store = CatalogStore(self.conn)
+        store.commit_page(rows)
+        store.commit_page(rows)
+        self.assertEqual(self.conn.execute("""
+            SELECT security_code, exchange, code_needs_review FROM raw_announcements
+            WHERE announcement_id LIKE %s ORDER BY announcement_id
+        """, (self.prefix + "%",)).fetchall(), [("910001", None, True), ("200001.SZ", "SZ", False)])
+        queued = "SELECT security_code FROM pending_security_codes WHERE announcement_id LIKE %s"
+        self.assertEqual(self.conn.execute(queued, (self.prefix + "%",)).fetchall(), [("910001",)])
+
+        # 直接写事件也要确认证券标识；核实后清单与目录的更新同一事务生效。
+        with self.assertRaisesRegex(self.psycopg.errors.RaiseException, "证券代码待核实"), self.conn.transaction():
+            self.conn.execute("""
+                INSERT INTO pit_buyback_events(announcement_id, security_code, prompt_version, model, evidence)
+                VALUES (%s, '910001', 'v1', '示例', '{}')
+            """, (self.prefix,))
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("""
+            UPDATE raw_announcements SET security_code = '910001.SH', exchange = 'SH'
+            WHERE announcement_id = %s
+        """, (self.prefix,))
+        self.assertEqual(self.conn.execute(queued, (self.prefix + "%",)).fetchall(), [])
+
+    def test_scan_audits_count_cumulative_ids_and_keep_previous_gap(self):
+        day = self.start.date()
+        store = CatalogStore(self.conn)
+        old = store.counts_by_plate(day)
+        expected = {p: old.get(p, 0) + (2 if p == "sz" else 0) for p in ("sh", "sz", "bj")}
+        fetched = {"sh": set(), "sz": set(), "bj": set()}
+        for suffix in ("a", "b"):
+            aid = self.prefix + suffix
+            row = catalog_row({
+                "announcementId": aid, "secCode": "000000", "secName": "示例科技",
+                "announcementTitle": "示例公告", "announcementTime": int(self.start.timestamp()) * 1000,
+                "adjunctUrl": "archive/example.pdf",
+            }, TradingCalendar.load())
+            store.commit_page([{**row, "catalog_plate": "sz"}])
+            # 第二次只取得新增的一个编号，审计仍应计入第一次入库的编号。
+            fetched["sz"] = {aid}
+            gaps = store.finish_day(day, expected, fetched)
+            self.assertEqual(gaps["sz"], int(suffix == "a"))
+        self.assertEqual(self.conn.execute("""
+            SELECT difference FROM catalog_scan_audits WHERE catalog_date = %s AND plate = 'sz'
+            ORDER BY id DESC LIMIT 2
+        """, (day,)).fetchall(), [(0,), (1,)])
+        fetched["sz"] = {self.prefix + "missing"}
+        with self.assertRaisesRegex(RuntimeError, "未在该板块入库"):
+            store.finish_day(day, expected, fetched)
 
     def test_as_of_and_unknown_rounds(self):
         first_id = self.insert_event(0, self.start.date())

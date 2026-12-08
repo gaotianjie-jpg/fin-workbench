@@ -14,7 +14,8 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - ${HOME}/.fin-workbench-data/postgres:/var/lib/postgresql
+      # 数据库放在外置盘上的磁盘映像里，先用 make mount-data 挂上。
+      - ${FW_PGDATA_DIR:-/Volumes/fw-pgdata/postgres}:/var/lib/postgresql
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fw_owner -d workbench"]
@@ -75,6 +76,7 @@ services:
       LITELLM_BASE_URL: http://litellm:4000/v1
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}
       BUYBACK_MODEL: buyback
+      PDF_ARCHIVE_DIR: /mnt/lexar-pdfs
       DATA_DIR: /data
       TZ: Asia/Shanghai
     volumes:
