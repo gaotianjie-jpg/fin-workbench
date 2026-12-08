@@ -1,0 +1,13 @@
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: public-files
+        name: 检查暂存的 PDF、大文件和私有名单
+        entry: python3 scripts/check_public.py --staged
+        language: system
+        pass_filenames: false
+        always_run: true

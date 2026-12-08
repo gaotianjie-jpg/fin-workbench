@@ -1,0 +1,5 @@
+node_modules
+.next
+.env*
+*.[pP][dD][fF]
+**/*.[pP][dD][fF]

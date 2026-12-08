@@ -1,0 +1,31 @@
+:root { color-scheme: light; --ink: #192f36; --muted: #435c64; --line: #cbd6d6; --paper: #f5f7f5; --top: 4.5rem }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.6 "Inter", "PingFang SC", system-ui, sans-serif }
+a { color: #145e65; text-underline-offset: .2em }
+a:focus-visible, select:focus-visible { outline: 3px solid #c98f25 }
+.toolbar { position: fixed; inset: 0 0 auto; z-index: 2; height: var(--top); display: flex; align-items: center; gap: 2rem; justify-content: space-between; background: #18383d; color: white; padding: 0 clamp(1rem, 4vw, 4rem) }
+.brand { font-size: 1.1rem; font-weight: 700; color: white; text-decoration: none; white-space: nowrap }
+.controls { display: flex; gap: 1.25rem; align-items: center; font-size: .85rem; white-space: nowrap; overflow-x: auto }
+select, input { font: inherit; border-radius: .25rem; padding: .25rem; border: 1px solid #a6b5b5 }
+input:disabled { color: #4d5e5f; background: #d8dfdf }
+.version { font-variant-numeric: tabular-nums; color: #bcdbd7 }
+.shell { max-width: 96rem; margin: var(--top) auto 0; display: grid; grid-template-columns: minmax(11rem, 14rem) minmax(0, 1fr); min-height: calc(100vh - var(--top)) }
+nav { padding: 2rem 1rem; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: .25rem }
+nav a { padding: .7rem 1rem; text-decoration: none; color: var(--muted) }
+nav a[aria-current] { background: #dceae5; color: #184d45; font-weight: 650 }
+main { padding: clamp(1.25rem, 4vw, 4rem); min-width: 0 }
+h1 { font-size: clamp(1.5rem, 3vw, 2.4rem); line-height: 1.25; margin: 0 0 2rem }
+.services { padding: 0; list-style: none; max-width: 48rem; border-top: 2px solid var(--ink) }
+.services li { display: flex; justify-content: space-between; padding: 1rem .4rem; border-bottom: 1px solid var(--line) }
+.ok { color: #226345 }.bad { color: #9b382a }
+.scroll { overflow-x: auto } table { width: 100%; border-collapse: collapse }
+td, th { text-align: left; padding: .8rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top }
+th { font-size: .85rem; color: var(--muted); white-space: nowrap; border-top: 2px solid var(--ink) }
+small { display: block; color: var(--muted) } .pager { display: flex; gap: 2rem; margin-top: 1.25rem }
+@media (max-width: 850px) {
+  :root { --top: 6rem }
+  .toolbar { align-items: stretch; flex-direction: column; gap: .25rem; justify-content: center }
+  .controls { gap: .9rem; min-height: 2.25rem }
+  .shell { grid-template-columns: 1fr; align-content: start }
+  nav { flex-direction: row; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; padding: .5rem }
+}
