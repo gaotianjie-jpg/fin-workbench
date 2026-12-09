@@ -263,6 +263,32 @@ class IngestTests(unittest.TestCase):
         self.assertIn(("szmb", "", ("12:00:00", "23:59:59"), "desc", 1), calls)
         self.assertTrue(all(row["catalog_plate"] == "sz" for row in self.store.rows.values()))
 
+    def test_subplate_may_return_sibling_column_but_not_other_exchange(self):
+        def fetch_with(stray):
+            def fetch(day, page, *, plate, order="asc", **options):
+                ids = list({"sz": range(65), "szmb": range(35), "szcy": range(35, 65)}.get(plate, []))
+                if order == "desc":
+                    ids.reverse()
+                items = [announcement(i) for i in ids[:30]]
+                for item in items:
+                    item["pageColumn"] = "SZZB" if plate == "szmb" else "SZCY"
+                if plate == "szmb" and items:
+                    items[0]["pageColumn"] = stray
+                return {"totalAnnouncement": len(ids), "announcements": items}
+            return fetch
+
+        with patch("backend.catalog.ingest.MAX_PAGES", 1), \
+                patch.object(self.source, "fetch", side_effect=fetch_with("SZCY")):
+            self.ingest()
+        self.assertEqual(len(self.store.rows), 65)
+
+        self.store = FakeStore()
+        self.progress.path.unlink(missing_ok=True)
+        with patch("backend.catalog.ingest.MAX_PAGES", 1), \
+                patch.object(self.source, "fetch", side_effect=fetch_with("SHZB")), \
+                self.assertRaisesRegex(ValueError, "返回其他板块 SHZB"):
+            self.ingest()
+
     def test_equal_child_totals_with_overlapping_ids_trigger_parent_recovery(self):
         called = []
 
