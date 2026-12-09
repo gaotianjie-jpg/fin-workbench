@@ -248,7 +248,9 @@ class DayScan:
         ids = []
         for item in items:
             column = item.get("pageColumn")
-            if column in KNOWN_COLUMNS and column not in PAGE_COLUMNS[query.plate]:
+            # 子板块标签会互相串（2025-04-23 深市主板查询带回过创业板公告），
+            # 完整性按交易所核对，这里只拦跨交易所的串板。
+            if column in KNOWN_COLUMNS and column not in PAGE_COLUMNS[query.plate[:2]]:
                 raise CoverageError(f"{self.day} {query.plate} 返回其他板块 {column} 的公告")
             try:
                 row = catalog_row(item, self.calendar)
