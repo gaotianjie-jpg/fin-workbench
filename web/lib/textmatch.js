@@ -12,28 +12,33 @@ export function squeeze(text) {
 }
 
 // items 是一页里按阅读顺序排的文字块（字符串）。找到时返回每个相关文字块里被命中的
-// 字符区间 [{ item, start, end }]（end 不含）；找不到返回 null。
+// 区间 [{ item, start, end }]（end 不含）；找不到返回 null。
+// start、end 一律是 UTF-16 下标，可以直接交给 String.prototype.slice：
+// 辅助平面的汉字（如 𠮷）占两个单元，按字符数算会整体错位。
 export function findQuote(items, quote) {
   const target = squeeze(quote);
   if (!target) return null;
   let flat = "";
-  const owner = [];
-  items.forEach((text, item) => {
-    Array.from(String(text ?? "")).forEach((char, offset) => {
-      if (IGNORABLE.test(char)) return;
+  const owner = [];  // flat 的每个 UTF-16 单元来自哪个文字块、那个字符在块里的起止下标
+  items.forEach((raw, item) => {
+    const text = String(raw ?? "");
+    let offset = 0;
+    for (const char of text) {
+      const start = offset;
+      offset += char.length;
+      if (IGNORABLE.test(char)) continue;
       flat += char;
-      // 一个字符可能占两个 UTF-16 单元，按单元记，和 flat 的下标对齐。
-      for (let unit = 0; unit < char.length; unit += 1) owner.push({ item, offset });
-    });
+      for (let unit = 0; unit < char.length; unit += 1) owner.push({ item, start, end: offset });
+    }
   });
   const at = flat.indexOf(target);
   if (at === -1) return null;
   const ranges = [];
   for (let index = at; index < at + target.length; index += 1) {
-    const { item, offset } = owner[index];
+    const { item, start, end } = owner[index];
     const last = ranges.at(-1);
-    if (last && last.item === item) last.end = offset + 1;
-    else ranges.push({ item, start: offset, end: offset + 1 });
+    if (last && last.item === item) last.end = end;
+    else ranges.push({ item, start, end });
   }
   return ranges;
 }

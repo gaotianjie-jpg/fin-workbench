@@ -1,6 +1,7 @@
 """公共层的接口：效果指标、对错反馈、模型调用记录。"""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -51,12 +52,21 @@ CALLS = """
 """
 
 
+def _finite(rows):
+    """数值列里万一有 NaN、无穷大（约束加上之前写进来的），当作空值，不让整个接口 500。"""
+    for row in rows:
+        for key, value in row.items():
+            if isinstance(value, Decimal) and not value.is_finite():
+                row[key] = None
+    return rows
+
+
 @router.get("/llm/calls")
 def llm_calls(purpose: str | None = None, trace_id: str | None = None,
               limit: int = Query(50, ge=1, le=500)):
     with db.connect() as conn:
-        return {"items": conn.execute(
-            CALLS, {"purpose": purpose, "trace_id": trace_id, "limit": limit}).fetchall()}
+        return {"items": _finite(conn.execute(
+            CALLS, {"purpose": purpose, "trace_id": trace_id, "limit": limit}).fetchall())}
 
 
 @router.get("/llm/stats")
@@ -65,7 +75,7 @@ def llm_stats(purpose: str | None = None, route: str | None = None, since: str |
         moment = datetime.fromisoformat(since) if since else None
     except ValueError:
         raise HTTPException(400, "since 须为 ISO 时刻") from None
-    return {"items": llm.stats(purpose=purpose, route=route, since=moment)}
+    return {"items": _finite(llm.stats(purpose=purpose, route=route, since=moment))}
 
 
 class PromptIn(BaseModel):

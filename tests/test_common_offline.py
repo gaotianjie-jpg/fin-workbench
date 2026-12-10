@@ -389,6 +389,20 @@ class ReviewEffectTests(unittest.TestCase):
         self.assertEqual([point["value"] for point in item["history"]], [None, None, 91.7])
         self.assertNotIn("invalid", item["history"][2])
 
+    def test_model_call_listings_survive_bad_numbers_too(self):
+        bad = [{"id": 1, "purpose": "qa", "cost_usd": Decimal("NaN"), "cost_avg": Decimal("Infinity"), "total_ms": 5}]
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = [dict(bad[0])]
+        client = TestClient(main.app)
+        with patch.object(api.db, "connect") as connect:
+            connect.return_value.__enter__.return_value = conn
+            calls = client.get("/llm/calls")
+        with patch.object(api.llm, "stats", return_value=[dict(bad[0])]):
+            stats = client.get("/llm/stats")
+        for response in (calls, stats):
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((response.json()["items"][0]["cost_usd"], response.json()["items"][0]["total_ms"]), (None, 5))
+
     def test_sample_cost_average_only_counts_calls_with_a_known_cost(self):
         from types import SimpleNamespace
 
