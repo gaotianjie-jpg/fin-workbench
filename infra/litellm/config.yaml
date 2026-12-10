@@ -1,13 +1,13 @@
-# 两条路由对应网关的模型名；此 LTS 的配置解析与追踪回调待启动验证。
+# 两条路由都走阿里云百炼（一把密钥）；DeepSeek 用百炼托管的版本，不另开账号。
 model_list:
   - model_name: buyback
     litellm_params:
-      model: dashscope/qwen-plus
+      model: dashscope/qwen3.7-plus
       api_key: os.environ/DASHSCOPE_API_KEY
   - model_name: buyback-deepseek
     litellm_params:
-      model: deepseek/deepseek-chat
-      api_key: os.environ/DEEPSEEK_API_KEY
+      model: dashscope/deepseek-v4-pro
+      api_key: os.environ/DASHSCOPE_API_KEY
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
