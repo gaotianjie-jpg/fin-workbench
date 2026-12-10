@@ -11,7 +11,20 @@ from backend.common import db, prompts
 from backend.common.context import Context
 from backend.extraction import OriginalUnavailable
 
-from . import cards, checks, compare, config, gold, jobs, runner, samples, scoring, silver, variants
+from . import (
+    cards,
+    checks,
+    compare,
+    config,
+    gold,
+    jobs,
+    runner,
+    samples,
+    scoring,
+    selection,
+    silver,
+    variants,
+)
 from .normalize import FIELD_LABELS
 
 router = APIRouter(prefix="/evals")
@@ -424,3 +437,55 @@ def compare_run(body: CompareIn):
                 stage=stage.replace("gold", "金标").replace("silver", "银标"), done=done, total=total))
 
     return {"job_id": jobs.start("compare", body.model_dump(), work)}
+
+
+# ---- 第 6 课：选型对比 ----
+
+class SelectionIn(BaseModel):
+    prompt_version: str = Field(min_length=1, max_length=40)
+    candidates: list[str] = Field(min_length=1, max_length=12)
+    runs: int = Field(3, ge=1, le=5)
+    silver_limit: int = Field(50, ge=0, le=500)  # 银标跑前多少份；0 表示不跑银标
+    concurrency: int = Field(4, ge=1, le=16)
+
+
+def _weights(effect, cost, latency, stability):
+    return {"effect": effect, "cost": cost, "latency": latency, "stability": stability}
+
+
+@router.get("/selection")
+def selection_read(selection_id: int | None = None, effect: float = Query(50, ge=0, le=100),
+                   cost: float = Query(20, ge=0, le=100), latency: float = Query(10, ge=0, le=100),
+                   stability: float = Query(20, ge=0, le=100)):
+    """最新一次（或指定的一次）选型，按给的权重排序。调权重只是重新排序，不重跑。"""
+    return {"selection": selection.read(selection_id, weights=_weights(effect, cost, latency, stability)),
+            "candidates": list(config.CANDIDATES), "default_weights": selection.DEFAULT_WEIGHTS,
+            "weight_labels": selection.WEIGHT_LABELS, "silver_note": selection.SILVER_NOTE}
+
+
+@router.post("/selection", status_code=202)
+def selection_run(body: SelectionIn):
+    """一键各跑 N 遍。返回任务编号。"""
+    _guard(lambda: prompts.get(PROMPT_NAME, body.prompt_version))
+    unknown = [key for key in body.candidates if key not in config.CANDIDATE]
+    if unknown:
+        raise HTTPException(422, f"没有这个候选：{'、'.join(unknown)}")
+
+    def work(task):
+        return selection.run_selection(
+            body.prompt_version, candidates=body.candidates, runs=body.runs, silver_limit=body.silver_limit,
+            concurrency=body.concurrency,
+            progress=lambda stage, done, total: task.progress(stage=stage, done=done, total=total))
+
+    with db.connect() as conn:
+        gold_docs = conn.execute("SELECT count(*) AS n FROM eval_set_items WHERE set_name = 'gold'").fetchone()["n"]
+        silver_docs = min(body.silver_limit, conn.execute(
+            "SELECT count(*) AS n FROM eval_silver WHERE split = 'daily'").fetchone()["n"])
+        per_candidate = gold_docs * body.runs + silver_docs
+        estimates = []
+        for key in body.candidates:
+            candidate = config.CANDIDATE[key]
+            found = runner.estimate(per_candidate, route=candidate["route"], thinking=candidate["thinking"],
+                                    prompt_version=body.prompt_version, concurrency=body.concurrency, conn=conn)
+            estimates.append({"key": key, "label": candidate["label"], "calls": per_candidate, "estimate": found})
+    return {"job_id": jobs.start("selection", body.model_dump(), work), "estimates": estimates}

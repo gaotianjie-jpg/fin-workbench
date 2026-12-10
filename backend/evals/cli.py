@@ -6,7 +6,19 @@ from pathlib import Path
 
 from backend.common import db
 
-from . import cards, checks, compare, config, gold, runner, samples, silver, strata
+from . import (
+    cards,
+    checks,
+    compare,
+    config,
+    gold,
+    runner,
+    samples,
+    selection,
+    silver,
+    strata,
+    switch,
+)
 from .normalize import FIELD_LABELS
 
 
@@ -405,4 +417,74 @@ def register_lesson_05(commands):
     parser.set_defaults(handler=eval_compare)
 
 
-COMMANDS = [register_extract_batch, register_lesson_03, register_lesson_04, register_lesson_05]
+def switch_main_model(options):
+    """把网关配置里 buyback 指到候选路由现在指的那一款。只改一行；让网关重新读配置由 make 目标做。"""
+    try:
+        done = switch.switch_file(options.config, options.route, dry_run=options.dry_run)
+    except (switch.SwitchError, OSError) as exc:
+        print(f"没有换：{exc}")
+        return 2
+    if not done["changed"]:
+        print(f"buyback 已经指向 {done['new']}，配置没有动。")
+        return 0
+    print(f"{done['path']} 第 {done['line']} 行：model: {done['old']} → {done['new']}"
+          + ("（只是预演，没有写文件）" if options.dry_run else ""))
+    print("只改了这一行。网关重新读配置之后，程序不用动，重跑基线：make eval VERSION=<提示词版本>")
+    return 0
+
+
+def register_switch(commands):
+    parser = commands.add_parser("switch-main-model", help="换主力模型：只改网关配置里 buyback 的 model 一行")
+    parser.add_argument("--route", required=True, help="候选路由名，如 qwen-flash、deepseek-pro")
+    parser.add_argument("--config", default="infra/litellm/config.yaml")
+    parser.add_argument("--dry-run", action="store_true", help="只说会改成什么，不写文件")
+    parser.set_defaults(handler=switch_main_model)
+
+
+def prepare_06(options):
+    """第 6 课课前批处理：让候选模型各跑几遍，出选型对比表。可续跑。"""
+    keys = options.candidates.split(",") if options.candidates else list(config.CANDIDATE)
+    with db.connect() as conn:
+        gold_docs = conn.execute("SELECT count(*) AS n FROM eval_set_items WHERE set_name = 'gold'").fetchone()["n"]
+        silver_docs = min(options.silver_limit, conn.execute(
+            "SELECT count(*) AS n FROM eval_silver WHERE split = 'daily'").fetchone()["n"])
+        calls = gold_docs * options.runs + silver_docs
+        total = 0.0
+        print(f"每个候选 {calls} 次调用（金标 {gold_docs} 份 × {options.runs} 遍，加银标 {silver_docs} 份）：")
+        for key in keys:
+            candidate = config.CANDIDATE[key]
+            found = runner.estimate(calls, route=candidate["route"], thinking=candidate["thinking"],
+                                    prompt_version=options.prompt_version, concurrency=options.concurrency, conn=conn)
+            total += found["cost_usd"] if found else 0
+            print(f"  {candidate['label']}：", end="")
+            print_estimate(found, calls, candidate["route"])
+    print(f"有样本可估的候选合计约 {money(total)}。")
+    if options.dry_run:
+        return 0
+    found = selection.run_selection(
+        options.prompt_version, candidates=keys, runs=options.runs, silver_limit=options.silver_limit,
+        concurrency=options.concurrency, progress=stage_printer())
+    print()
+    print(found["markdown"])
+    target = report_dir() / f"selection-{options.prompt_version}.md"
+    target.write_text(found["markdown"], encoding="utf-8")
+    print(f"选型评估表已写到 {target}")
+    if found["stopped"]:
+        print(f"没跑完：{found['stopped']}。再跑一次本命令接着来。")
+        return 1
+    return 0
+
+
+def register_lesson_06(commands):
+    parser = commands.add_parser("prepare-06", help="第 6 课课前批处理：候选模型各跑几遍，出选型对比")
+    parser.add_argument("--prompt-version", default="v2")
+    parser.add_argument("--candidates", help="候选的代号，逗号分隔；缺省全部：" + ",".join(config.CANDIDATE))
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--silver-limit", type=int, default=50, help="银标跑前多少份；0 表示不跑银标")
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--dry-run", action="store_true", help="只估费用，不跑")
+    parser.set_defaults(handler=prepare_06)
+
+
+COMMANDS = [register_extract_batch, register_lesson_03, register_lesson_04, register_lesson_05,
+            register_switch, register_lesson_06]

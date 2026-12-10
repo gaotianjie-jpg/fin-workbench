@@ -3,7 +3,7 @@
 
 EVALS = scripts/evals.sh
 
-.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup eval-compare lesson-05-prepare lesson-05-setup
+.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup eval-compare lesson-05-prepare lesson-05-setup switch-main-model lesson-06-prepare lesson-06-setup
 
 # 批量抽取（可断点续跑）：
 #   make extract-batch SET=200 VERSION=ref ROUTE=buyback [CONCURRENCY=4] [THINKING=1] [DICT=版本]
@@ -80,3 +80,29 @@ lesson-05-prepare:
 # 第 5 课不用装靶子：错例来自真跑出来的成绩单。
 lesson-05-setup:
 	@echo '第 5 课不用装靶子。课前跑 make lesson-05-prepare，再跑 make lesson-check N=05。'
+
+# 换主力模型只改配置（第 6 课）：把网关配置里 buyback 背后的型号换成某条候选路由指的那一款，
+# 只改 model 那一行，然后让网关重新读配置（重启网关容器）。程序一行不改，换完重跑基线。
+#   make switch-main-model ROUTE=qwen-flash                 正式网关（由主控执行）
+#   make switch-main-model ROUTE=qwen-flash DRY=1           只看会改成什么
+#   开发用的假网关（scripts/dev_mock_gateway.sh）再加三个参数：
+#   GATEWAY_CONFIG=<配置副本> GATEWAY_CONTAINER=fwdev-02-litellm GATEWAY_URL=http://127.0.0.1:4102
+# 退回：make switch-main-model ROUTE=qwen-plus（qwen-plus 一直指着原来的 qwen3.7-plus）。
+GATEWAY_CONFIG ?= infra/litellm/config.yaml
+GATEWAY_URL ?= http://127.0.0.1:4000
+switch-main-model:
+	@uv run python -m backend.evals switch-main-model --route "$(ROUTE)" --config "$(GATEWAY_CONFIG)" $(if $(DRY),--dry-run)
+	@$(if $(DRY),true,COMPOSE_CMD='$(COMPOSE)' scripts/reload_gateway.sh "$(GATEWAY_URL)" $(if $(GATEWAY_CONTAINER),"$(GATEWAY_CONTAINER)"))
+
+# 第 6 课课前批处理（会真调模型，可续跑）：候选模型在金标上各跑 RUNS 遍、银标前 SILVER_LIMIT 份各跑一遍。
+#   make lesson-06-prepare VERSION=v2 [RUNS=3] [SILVER_LIMIT=50] [CANDIDATES=qwen-plus,qwen-flash] [DRY=1]
+# 候选代号：qwen-plus、qwen-plus-thinking（开思考）、qwen-max、qwen-flash、deepseek-pro、deepseek-flash。
+RUNS ?= 3
+SILVER_LIMIT ?= 50
+lesson-06-prepare:
+	@$(EVALS_RUN) prepare-06 --prompt-version "$(VERSION)" --runs "$(RUNS)" --silver-limit "$(SILVER_LIMIT)" \
+	    --concurrency "$(CONCURRENCY)" $(if $(CANDIDATES),--candidates "$(CANDIDATES)") $(if $(DRY),--dry-run)
+
+# 第 6 课不用装靶子。换主力模型的演示用 make switch-main-model。
+lesson-06-setup:
+	@echo '第 6 课不用装靶子。课前跑 make lesson-06-prepare VERSION=v2，再跑 make lesson-check N=06。'

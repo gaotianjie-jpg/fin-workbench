@@ -17,7 +17,7 @@ APPEND_ONLY = ("eval_gold_reviews", "eval_silver_checks", "eval_holdout_views",
                "eval_error_levels", "eval_scorecards")
 WORKING = ("eval_gold_traps", "eval_sets", "eval_set_items", "eval_runs", "eval_run_items", "eval_gold_prefill",
            "eval_silver", "eval_spot_batches", "eval_check_batches", "eval_check_results",
-           "eval_jobs")
+           "eval_selections", "eval_jobs")
 
 
 def upgrade():
@@ -245,6 +245,18 @@ def upgrade():
             PRIMARY KEY (batch_id, announcement_id, field, check_type, variant)
         )
     """)
+    # 一次选型：几个候选各跑几遍，结果定格在 result 里。
+    op.execute("""
+        CREATE TABLE public.eval_selections (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            prompt_version text NOT NULL,
+            params jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(params) = 'object'),
+            result jsonb,
+            status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'finished', 'stopped')),
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            finished_at timestamptz
+        )
+    """)
     # 网页上点的"一键跑"在后台跑，页面按编号查进度。
     op.execute("""
         CREATE TABLE public.eval_jobs (
@@ -310,7 +322,7 @@ def downgrade():
     op.execute("DROP VIEW IF EXISTS public.eval_gold_answers")
     op.execute("DROP FUNCTION IF EXISTS public.eval_is_gold(text)")
     op.execute("""
-        DROP TABLE IF EXISTS public.eval_jobs, public.eval_check_results, public.eval_check_batches,
+        DROP TABLE IF EXISTS public.eval_jobs, public.eval_selections, public.eval_check_results, public.eval_check_batches,
             public.eval_error_levels, public.eval_scorecards, public.eval_holdout_views,
             public.eval_silver_checks, public.eval_spot_batches, public.eval_silver,
             public.eval_gold_reviews, public.eval_gold_traps, public.eval_gold_prefill,
