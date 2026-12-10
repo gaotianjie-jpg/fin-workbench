@@ -1,17 +1,17 @@
 """回购抽取 v1 的字段字典、原句核对和金额换算。"""
 
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+
+from backend.common.text import clean_text
+from backend.evidence import AMOUNT, CN_DATE, ISO_DATE, locate, normalized
 
 TEXT_FIELDS = ("stage", "purpose", "funding_source")
 MONEY_FIELDS = ("amount_lower", "amount_upper", "price_cap", "repurchased_amount")
 FIELDS = ("first_plan_date", *TEXT_FIELDS, *MONEY_FIELDS)
 UNITS = {"元": 0, "万元": 4, "亿元": 8}
-# 拒绝无单位、科学计数和不完整的千分位分组。原始引文照原样核对。
-AMOUNT = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?\s*(亿元|万元|元)")
 
 
 def amount_in_yuan(raw):
@@ -20,7 +20,7 @@ def amount_in_yuan(raw):
         return None
     if not isinstance(raw, str):
         raise TypeError("金额必须是带单位的原文字符串")
-    match = AMOUNT.fullmatch(raw.strip().replace("，", ","))
+    match = AMOUNT.fullmatch(normalized(raw.strip()))
     if match is None:
         raise ValueError("金额格式无效，需使用元、万元或亿元")
     number, fraction, unit = match.groups()
@@ -49,14 +49,12 @@ def quote_matches(pages, page, quote):
 
 
 def plan_date(raw):
-    # 版面抽出的日期常带空格（如“2024 年 4 月 26 日”），和金额一样容忍数字两侧的空白。
-    match = re.fullmatch(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日", raw)
-    if not match and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+    raw = normalized(raw)
+    match = CN_DATE.fullmatch(raw) or ISO_DATE.fullmatch(raw)
+    if not match:
         raise ValueError("首次预案日需为明确的年月日")
     try:
-        if match:
-            return date(*(int(part) for part in match.groups()))
-        return date.fromisoformat(raw)
+        return date(*(int(part) for part in match.groups()))
     except ValueError as exc:
         raise ValueError("首次预案日不是有效日期") from exc
 
@@ -85,69 +83,25 @@ class Checked:
             self.evidence[name] = {**shown, "verified": False, "reason": reason}
 
 
-NUMERIC_FIELDS = ("first_plan_date", *MONEY_FIELDS)
-# 数字内部（数字、小数点、千分位逗号之间）夹着空白：分不清是一个数还是两个。
-SPLIT_NUMBER = re.compile(r"[0-9.,，]\s+[0-9.,，]")
-
-
-def _previous(text, index):
-    """index 左边第一个非空白字符的位置；没有返回 -1。"""
-    index -= 1
-    while index >= 0 and text[index].isspace():
-        index -= 1
-    return index
-
-
-def _stands_alone(text, start, end):
-    """text[start:end] 是不是一个完整的数：忽略空白后，左边不能紧挨着数字、小数点、正负号，
-    也不能是“数字加千分位逗号”；右边不能紧挨着数字。
-
-    版面抽出的文字里，“1. 25亿元”可能就是 1.25 亿元，只看字面会把“25亿元”当成完整金额。
-    """
-    left = _previous(text, start)
-    if left >= 0:
-        if text[left] in "0123456789.+负－-":
-            return False
-        if text[left] in ",，":
-            before = _previous(text, left)
-            if before >= 0 and text[before].isdigit():
-                return False
-    right = end
-    while right < len(text) and text[right].isspace():
-        right += 1
-    return not (text[end - 1].isdigit() and right < len(text) and text[right].isdigit())
+def _match_evidence(pages, name, item, layout=False):
+    kind = "金额" if name in MONEY_FIELDS else "日期" if name == "first_plan_date" else None
+    return locate(pages, name, item, kind, layout)
 
 
 def _evidence_problem(pages, name, item):
-    """核对一个已填写字段的证据，返回不通过的原因；通过返回 None。"""
-    if not isinstance(item, dict) or set(item) != {"value", "page", "quote"}:
-        return f"{name} 缺少字段值、页码或原句"
-    raw, page, quote = item["value"], item["page"], item["quote"]
-    if not quote_matches(pages, page, quote):
-        return f"{name} 的原句未在指定页找到"
-    if not isinstance(raw, str) or not raw.strip() or raw not in quote:
-        return f"{name} 的字段值未逐字出现在原句中"
-    if name in NUMERIC_FIELDS:
-        kind = "金额" if name in MONEY_FIELDS else "日期"
-        if SPLIT_NUMBER.search(raw):
-            return f"{name} 的数字被空白隔开，无法确认是不是同一个数"
-        # 引文开头也有可能截掉数字，例如把“11万元”的后缀抄成“1万元”。
-        text = pages[page - 1]
-        alone = any(
-            _stands_alone(text, q.start() + v.start(), q.start() + v.end())
-            for q in re.finditer(re.escape(quote), text)
-            for v in re.finditer(re.escape(raw), quote)
-        )
-        if not alone:
-            return f"{name} 不是原文中的完整{kind}"
-    return None
+    return _match_evidence(pages, name, item)[1]
 
 
 def _text(value):
     """模型把值写成对象、数组、数字时，转成能直接展示的文字。"""
-    if value is None or isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False, default=str)[:300]
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return clean_text(value)
+    try:
+        return clean_text(json.dumps(value, ensure_ascii=False, default=str)[:300])
+    except (RecursionError, ValueError):
+        return "模型返回的值过大或嵌套过深"
 
 
 def _shown(item):
@@ -173,12 +127,12 @@ def check_extraction(pages, response) -> Checked:
         if item is None:
             continue
         checked.evidence[name] = _shown(item)
-        problem = _evidence_problem(pages, name, item)
+        matched, problem = _match_evidence(pages, name, item)
         if problem:
             checked.fail(problem, name)
             continue
-        raw[name] = item["value"]
-        checked.evidence[name] = {**item, "verified": True}
+        raw[name] = matched["value"]
+        checked.evidence[name] = {**matched, "verified": True}
 
     def convert(name, function, value):
         try:

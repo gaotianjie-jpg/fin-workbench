@@ -1,6 +1,6 @@
 // 浏览器里调后端一律走 /api/...：原样转给后端，自动带上岗位、回放时点和追踪编号。
 // 响应体不落地、边到边转，所以后端的流式输出（SSE）和大文件都能直接穿过去。
-import { responseHeaders } from "../../../lib/proxy";
+import { forwardResponse } from "../../../lib/proxy";
 import { backend, backendHeaders } from "../../../lib/server";
 
 export const dynamic = "force-dynamic";
@@ -19,13 +19,7 @@ async function forward(request, { params }) {
     init.body = request.body;
     init.duplex = "half";
   }
-  let upstream;
-  try {
-    upstream = await fetch(target, init);
-  } catch {
-    return Response.json({ detail: "后端暂不可用" }, { status: 502 });
-  }
-  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders(upstream.headers) });
+  return forwardResponse(target, init);
 }
 
 export { forward as GET, forward as POST, forward as PUT, forward as DELETE, forward as PATCH };

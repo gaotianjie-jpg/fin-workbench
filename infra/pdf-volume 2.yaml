@@ -1,0 +1,9 @@
+# make bootstrap 仅在宿主机确认 Lexar 已挂载后使用此覆盖文件。
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ${PDF_ARCHIVE_DIR:-/Volumes/Lexar/fin-workbench-data/pdfs}
+        target: /mnt/lexar-pdfs
+        bind:
+          create_host_path: false

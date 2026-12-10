@@ -1,0 +1,36 @@
+# 网关的模型名（左边）是程序认的名字，背后接哪家哪款（右边）只在这里改。
+# 全部走阿里云百炼，一把密钥；DeepSeek 用百炼托管的版本，不另开账号。
+# buyback 是抽取的主力路由，buyback-deepseek 是第二家（银标要两家各抽一遍）。
+# 其余是选型用的候选，名字按"厂商-档位"取。
+model_list:
+  - model_name: buyback
+    litellm_params: &qwen_plus
+      model: dashscope/qwen3.7-plus
+      api_key: os.environ/DASHSCOPE_API_KEY
+  - model_name: buyback-deepseek
+    litellm_params: &deepseek_pro
+      model: dashscope/deepseek-v4-pro
+      api_key: os.environ/DASHSCOPE_API_KEY
+  - model_name: qwen-max
+    litellm_params:
+      model: dashscope/qwen3.8-max
+      api_key: os.environ/DASHSCOPE_API_KEY
+  - model_name: qwen-plus
+    litellm_params: *qwen_plus
+  - model_name: qwen-flash
+    litellm_params:
+      model: dashscope/qwen3.8-flash
+      api_key: os.environ/DASHSCOPE_API_KEY
+  - model_name: deepseek-pro
+    litellm_params: *deepseek_pro
+  - model_name: deepseek-flash
+    litellm_params:
+      model: dashscope/deepseek-v4.1-flash
+      api_key: os.environ/DASHSCOPE_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+
+litellm_settings:
+  callbacks: ["otel"]

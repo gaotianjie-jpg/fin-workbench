@@ -1,0 +1,85 @@
+name: 工程检查
+"on": [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  public-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 检查公开边界
+        run: python3 scripts/check_public.py
+      - name: 扫描 Git 历史中的密钥
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.2 git --redact --config=/repo/.gitleaks.toml --log-opts=--all .
+
+  python:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_DB: workbench
+          POSTGRES_USER: fw_owner
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U fw_owner -d workbench"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.3'
+      - name: 准备项目环境
+        run: uv sync --locked --dev
+      - name: 检查 Python 代码
+        run: uv run --no-sync ruff check .
+      - name: 建立服务数据库和登录角色
+        env:
+          PGPORT: ${{ job.services.db.ports[5432] }}
+        run: |
+          export APP_DB_PASSWORD="$(openssl rand -hex 24)" ANALYST_DB_PASSWORD="$(openssl rand -hex 24)"
+          export LITELLM_DB_PASSWORD="$(openssl rand -hex 24)" PHOENIX_DB_PASSWORD="$(openssl rand -hex 24)"
+          psql -X -h localhost -U fw_owner -d workbench -f infra/postgres/01-databases.sql
+      - name: 迁移临时测试库
+        env:
+          MIGRATION_DATABASE_URL: postgresql+psycopg://fw_owner@localhost:${{ job.services.db.ports[5432] }}/workbench
+        run: uv run --no-sync alembic upgrade head
+      - name: 执行测试
+        env:
+          WORKBENCH_TEST_DATABASE_URL: postgresql://fw_owner@localhost:${{ job.services.db.ports[5432] }}/workbench
+        run: uv run --no-sync pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 安装依赖
+        run: npm ci
+      - name: 测试网页的纯函数
+        run: npm test
+      - name: 构建网页
+        run: npm run build

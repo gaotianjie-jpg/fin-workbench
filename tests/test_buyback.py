@@ -64,7 +64,10 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(values["amount_lower"])
         self.assertEqual(values["amount_upper"], Decimal(100000000))
         self.assertEqual(values["price_cap"], Decimal("12.80"))
-        self.assertEqual(evidence["amount_upper"], {**fields["amount_upper"], "verified": True})
+        self.assertEqual(evidence["amount_upper"], {
+            **fields["amount_upper"], "verified": True, "quote_start": 0, "quote_end": len(pages[1]),
+            "value_start": 5, "value_end": 8,
+        })
 
     def test_fabricated_value_or_evidence_fails(self):
         pages = ["回购上限为2万元。"]
@@ -129,7 +132,8 @@ class CheckTests(unittest.TestCase):
 
     def test_layout_whitespace_in_dates_and_line_breaks_in_text(self):
         self.assertEqual(plan_date("2025 年 3 月 4\n日"), date(2025, 3, 4))
-        for raw in ("2025/3/4", "2025年3月", "2025 -03-04", "2025年13月4日"):
+        self.assertEqual(plan_date("2025 -03-04"), date(2025, 3, 4))
+        for raw in ("2025/3/4", "2025年3月", "2025 -0 3-04", "2025年13月4日"):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 plan_date(raw)
         fields = dict.fromkeys(FIELDS)

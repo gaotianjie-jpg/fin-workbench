@@ -1,5 +1,6 @@
 """公共层的接口：效果指标、对错反馈、模型调用记录。"""
 
+import math
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -56,7 +57,7 @@ def _finite(rows):
     """数值列里万一有 NaN、无穷大（约束加上之前写进来的），当作空值，不让整个接口 500。"""
     for row in rows:
         for key, value in row.items():
-            if isinstance(value, Decimal) and not value.is_finite():
+            if isinstance(value, Decimal) and (not value.is_finite() or not math.isfinite(float(value))):
                 row[key] = None
     return rows
 

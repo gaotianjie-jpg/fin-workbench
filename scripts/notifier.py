@@ -10,9 +10,13 @@
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
+from functools import cache
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -38,21 +42,38 @@ def notify(alert):
     for line in SCRIPT:
         command += ["-e", line]
     subprocess.run([*command, title, body, f"{alert['title']}（{alert['source']}）"],
-                   check=False, timeout=10)
+                   check=True, timeout=10)
 
 
-def poll(backend, last_id, send=notify, read=fetch):
-    """把编号大于 last_id 的未确认告警按从旧到新全部弹出，返回新的 last_id。
+@cache
+def _process_state():
+    return sqlite3.connect(":memory:")
 
-    后端每次从游标之后按编号从小到大给一页；一页一页取到空为止，积压再多也不跳过。
+
+def poll(backend, last_id, send=notify, read=fetch, *, state=None):
+    """升序扫描全部未确认告警，逐条发送并登记，返回至今见到的最大编号。
+
+    state 可传通知器自己的 SQLite 连接以跨重启去重，省略时在当前进程内去重。
     """
+    if state is None:
+        state = _process_state()
+    state.execute("""CREATE TABLE IF NOT EXISTS delivered (
+        backend TEXT NOT NULL, alert_id INTEGER NOT NULL, PRIMARY KEY (backend, alert_id)
+    ) WITHOUT ROWID""")
+    cursor = 0
     while True:
-        page = sorted(read(backend, last_id), key=lambda item: item["id"])
+        page = sorted(read(backend, cursor), key=lambda item: item["id"])
         if not page:
             return last_id
         for alert in page:
-            send(alert)
-            last_id = max(last_id, alert["id"])
+            cursor = alert["id"]
+            last_id = max(last_id, cursor)
+            with state:
+                # 先占住此编号。发送成功才提交，异常时回滚，下一轮可补发。
+                inserted = state.execute("INSERT OR IGNORE INTO delivered VALUES (?, ?)",
+                                         (backend.rstrip("/"), cursor))
+                if inserted.rowcount:
+                    send(alert)
 
 
 def main():
@@ -62,6 +83,9 @@ def main():
     parser.add_argument("--once", action="store_true", help="只问一次就退出")
     parser.add_argument("--dry-run", action="store_true", help="打印出来，不弹通知")
     parser.add_argument("--skip-existing", action="store_true", help="启动时已有的告警不弹")
+    parser.add_argument("--state-file", type=Path,
+                        default=Path.home() / ".fin-workbench-data/notifier.sqlite",
+                        help="已发送告警编号的 SQLite 文件")
     options = parser.parse_args()
 
     def show(alert):
@@ -69,21 +93,22 @@ def main():
         if not options.dry_run:
             notify(alert)
 
-    last_id = 0
-    if options.skip_existing:
-        try:
-            last_id = poll(options.backend, 0, send=lambda alert: None)
-        except (URLError, OSError, ValueError, KeyError):
-            pass
-    while True:
-        try:
-            last_id = poll(options.backend, last_id, send=show)
-        except (URLError, OSError, ValueError, KeyError) as error:
-            # 后端重启或暂时连不上是常事，下一轮再问。
-            print(f"问不到后端：{error}", file=sys.stderr, flush=True)
-        if options.once:
-            return
-        time.sleep(options.interval)
+    if not options.dry_run:
+        options.state_file.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(":memory:" if options.dry_run else options.state_file)) as state:
+        last_id = 0
+        skip = options.skip_existing
+        while True:
+            try:
+                last_id = poll(options.backend, last_id, send=(lambda alert: None) if skip else show,
+                               state=state)
+                skip = False
+            except (URLError, OSError, ValueError, KeyError, sqlite3.Error,
+                    subprocess.SubprocessError) as error:
+                print(f"告警通知未完成：{error}", file=sys.stderr, flush=True)
+            if options.once:
+                return
+            time.sleep(options.interval)
 
 
 if __name__ == "__main__":

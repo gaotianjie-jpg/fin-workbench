@@ -136,7 +136,8 @@ class ExtractionApiTests(ExtractionApiBase):
         body = self.client.post("/announcements/demo-1/extract").json()
         self.assertEqual((body["verified"], body["raw_verified"], body["aligned"]), (True, False, ["amount_upper"]))
         self.assertEqual(body["evidence"]["amount_upper"], {
-            "page": 1, "value": "1万元", "quote": "回购不超过1万元", "verified": True, "aligned": True})
+            "page": 1, "value": "1万元", "quote": "回购不超过1万元", "verified": True, "aligned": True,
+            "quote_start": 0, "quote_end": 8, "value_start": 5, "value_end": 8})
         self.assertEqual(self.client.post("/announcements/demo-1/extract?align=false").status_code, 422)
 
     def test_gateway_errors_keep_their_status(self):
@@ -236,6 +237,19 @@ class ReviewRegressionTests(ExtractionApiBase):
         self.fields = ["不是对象"]
         body = self.client.post("/announcements/demo-1/extract?report=true").json()
         self.assertEqual((body["verified"], body["errors"]), (False, ["返回的字段与回购 v1 字段字典不符"]))
+
+    def test_unpaired_surrogates_in_plain_and_nested_evidence_are_displayable(self):
+        self.fields["purpose"] = {"page": 1, "value": {"note": "\ud83d"}, "quote": "\udc00"}
+        self.fields["stage"] = ["𠮷", "\ud83d"]
+        for query, status in (("", 422), ("?report=true", 200)):
+            response = self.client.post("/announcements/demo-1/extract" + query)
+            self.assertEqual(response.status_code, status)
+            evidence = response.json()["evidence"]
+            self.assertEqual(evidence["purpose"]["value"], '{"note": "�"}')
+            self.assertEqual(evidence["purpose"]["quote"], "�")
+            self.assertEqual(evidence["stage"]["value"], '["𠮷", "�"]')
+            self.assertFalse(evidence["purpose"]["verified"])
+        self.connect.assert_not_called()
 
     def test_conflict_separates_this_run_from_what_is_stored(self):
         stored = {name: None for name in FIELDS} | {

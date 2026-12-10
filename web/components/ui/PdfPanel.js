@@ -1,19 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parsePage } from "../../lib/pdfpage";
-import { findQuote, visualWidth } from "../../lib/textmatch";
+import { parsePage, targetPage } from "../../lib/pdfpage";
+import { findQuote, positionedQuote, visualWidth } from "../../lib/textmatch";
 
 // 原件阅读器：给公告编号就显示 PDF，能翻页、缩放；给 target={{ page, quote }} 就翻到那一页，
 // 用黄框标出原句（原句跨行也标得上），找不到时明说。
 //   <PdfPanel announcementId="1221778728" target={{ page: 2, quote: "不超过人民币 6,000 万元" }} />
-// 文字用的是 pdf.js 抽的，和后端核对用的 pdfplumber 文字只在空白上有出入，比较时两边都去掉空白。
+// 新证据的位置取自 /pages 的页文字；缺位置的旧证据沿用文字查找。
 const ASSETS = "/pdfjs/";
 const ZOOMS = [0.6, 0.8, 1, 1.25, 1.5, 2, 2.5];
 
 export function PdfPanel({ announcementId, target, height = "75vh" }) {
   const frame = useRef(null);
   const canvas = useRef(null);
+  const sourcePages = useRef(null);
   const [doc, setDoc] = useState(null);
   const [state, setState] = useState({ status: "loading", message: "" });
   const [page, setPage] = useState(1);
@@ -28,6 +29,7 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
   useEffect(() => {
     let cancelled = false;
     let opened = null;
+    sourcePages.current = null;
     setDoc(null);
     setPage(1);
     setRenderError("");
@@ -54,10 +56,12 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
 
   // 外面点了某个字段：翻到它的页。
   useEffect(() => {
-    if (doc && target?.page >= 1 && target.page <= doc.numPages) setPage(target.page);
+    const next = targetPage(target, doc?.numPages);
+    if (next != null) setPage(next);
   }, [doc, target]);
 
-  const quote = target?.page === page ? target.quote : null;
+  const quote = targetPage(target, doc?.numPages) === page ? target.quote : null;
+  const positioned = quote && target.quote_start !== undefined;
   useEffect(() => { setPageText(String(page)); }, [page]);
 
   // 画当前页，再算原句的黄框。
@@ -67,6 +71,8 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
     let task = null;
     // 上一页画失败留下的报错，换页重画前先清掉，否则改回合法页码也恢复不了。
     setRenderError("");
+    setBoxes([]);
+    setMissing(false);
     (async () => {
       const current = await doc.getPage(page);
       if (cancelled) return;
@@ -84,7 +90,23 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
       if (!quote) { setBoxes([]); setMissing(false); return; }
       const content = await current.getTextContent();
       const items = content.items.filter(item => typeof item.str === "string");
-      const ranges = findQuote(items.map(item => item.str), quote);
+      if (cancelled) return;
+      const strings = items.map(item => item.str);
+      let ranges;
+      if (positioned) {
+        // 同一份原件只取一次后端页文字。读取失败后，下次选中字段可以重试。
+        if (!sourcePages.current) {
+          sourcePages.current = fetch(`/api/announcements/${encodeURIComponent(announcementId)}/pages`)
+            .then(async response => response.ok ? (await response.json()).pages : null)
+            .catch(() => null);
+        }
+        const pages = await sourcePages.current;
+        if (cancelled) return;
+        if (!pages) sourcePages.current = null;
+        ranges = positionedQuote(strings, pages?.[page - 1]?.text, target);
+      } else {
+        ranges = findQuote(strings, quote);
+      }
       if (cancelled) return;
       if (!ranges) { setBoxes([]); setMissing(true); return; }
       const found = ranges.map(({ item, start, end }) => {
@@ -120,7 +142,7 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
       }
     });
     return () => { cancelled = true; task?.cancel(); };
-  }, [doc, page, zoom, quote]);
+  }, [announcementId, doc, page, zoom, quote, positioned, target]);
 
   const step = useCallback(delta => {
     const at = ZOOMS.indexOf(zoom);
@@ -147,7 +169,14 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
       <button type="button" className="button small" disabled={zoom === ZOOMS.at(-1)} onClick={() => step(1)} aria-label="放大">＋</button>
       <button type="button" className="button small ghost" onClick={() => setZoom(1)}>适合宽度</button>
     </div>
-    {quote && missing && <div className="pdf-miss" role="status">这一页没找到这句话。</div>}
+    {quote && !positioned && <div className="pdf-miss" role="status">位置为近似</div>}
+    {positioned && <div className="pdf-excerpt" aria-label="核对原句和字段值">
+      {quote.slice(0, target.value_start - target.quote_start)}
+      <mark>{target.value}</mark>{quote.slice(target.value_end - target.quote_start)}
+    </div>}
+    {quote && missing && <div className="pdf-miss" role="status">
+      {positioned ? "无法将已核对的位置映射到 PDF 文字层。" : "这一页没找到这句话。"}
+    </div>}
     <div className="pdf-frame" ref={frame} style={{ height }}>
       {state.status === "loading" && <div className="loading" role="status"><span className="spinner" aria-hidden="true" />正在打开原件…</div>}
       {state.status === "error" && <div className="error-note" role="alert">{state.message}</div>}

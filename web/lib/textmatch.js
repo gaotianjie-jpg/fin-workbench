@@ -18,6 +18,26 @@ export function squeeze(text) {
 export function findQuote(items, quote) {
   const target = squeeze(quote);
   if (!target) return null;
+  const { flat, owner } = flatten(items, IGNORABLE);
+  const at = flat.indexOf(target);
+  return at === -1 ? null : rangesAt(owner, at, target.length);
+}
+
+// 精确位置以 /pages 的 pdfplumber 页文字为准。PDF.js 分块和空白可以不同，
+// 其余字符或阅读顺序不同就不能将后端位置安全地映射到画布。
+export function positionedQuote(items, page, evidence) {
+  const { quote_start: qs, quote_end: qe, value_start: vs, value_end: ve } = evidence;
+  if (typeof page !== "string" || ![qs, qe, vs, ve].every(Number.isSafeInteger)
+      || qs < 0 || qs > vs || vs >= ve || ve > qe || qe > page.length
+      || page.slice(qs, qe) !== evidence.quote || page.slice(vs, ve) !== evidence.value) return null;
+  const { flat, owner } = flatten(items, /\s/u);
+  const compact = text => text.replace(/\s/gu, "");
+  if (compact(page) !== flat) return null;
+  const length = compact(evidence.quote).length;
+  return length ? rangesAt(owner, compact(page.slice(0, qs)).length, length) : null;
+}
+
+function flatten(items, ignorable) {
   let flat = "";
   const owner = [];  // flat 的每个 UTF-16 单元来自哪个文字块、那个字符在块里的起止下标
   items.forEach((raw, item) => {
@@ -26,15 +46,17 @@ export function findQuote(items, quote) {
     for (const char of text) {
       const start = offset;
       offset += char.length;
-      if (IGNORABLE.test(char)) continue;
+      if (ignorable.test(char)) continue;
       flat += char;
       for (let unit = 0; unit < char.length; unit += 1) owner.push({ item, start, end: offset });
     }
   });
-  const at = flat.indexOf(target);
-  if (at === -1) return null;
+  return { flat, owner };
+}
+
+function rangesAt(owner, at, length) {
   const ranges = [];
-  for (let index = at; index < at + target.length; index += 1) {
+  for (let index = at; index < at + length; index += 1) {
     const { item, start, end } = owner[index];
     const last = ranges.at(-1);
     if (last && last.item === item) last.end = end;

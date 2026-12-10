@@ -5,3 +5,8 @@ export function parsePage(value, pages) {
   const page = Number(text);
   return Number.isSafeInteger(page) && page >= 1 && page <= pages ? page : null;
 }
+
+export function targetPage(target, pages) {
+  const page = target?.page;
+  return Number.isSafeInteger(page) && page >= 1 && page <= pages ? page : null;
+}

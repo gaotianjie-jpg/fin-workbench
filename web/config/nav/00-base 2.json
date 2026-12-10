@@ -1,0 +1,8 @@
+[
+  { "href": "/", "label": "首页", "order": 10 },
+  { "href": "/events", "label": "事件雷达和原件核验", "order": 20 },
+  { "href": "/query", "label": "智能问数", "order": 30 },
+  { "href": "/knowledge", "label": "知识问答", "order": 40 },
+  { "href": "/investigator", "label": "小侦探工作间", "order": 50 },
+  { "href": "/ledger", "label": "账本、评测和运维", "order": 60 }
+]

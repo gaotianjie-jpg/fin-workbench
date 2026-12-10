@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from . import db
+from .text import clean_text
 
 log = logging.getLogger(__name__)
 TRACE_ID = re.compile(r"[0-9a-f]{32}")
@@ -174,7 +175,7 @@ class _Call:
 
     def fail(self, error, partial=None):
         """失败也记一行；已经收到的 token 和费用照记。返回 error，方便 raise call.fail(...)。"""
-        _record({**_row(self, partial or {}), "status": error.status, "error": str(error.reason)[:500]})
+        _record({**_row(self, partial or {}), "status": error.status, "error": clean_text(str(error.reason)[:500])})
         error.recorded = True
         return error
 
@@ -204,15 +205,19 @@ def chat(messages, *, route, purpose, json_mode=False, temperature=None, thinkin
     call = _Call(messages, route, purpose, json_mode, temperature, thinking, max_tokens, timeout,
                  trace_id, tools, tool_choice, extra)
     partial = {}
+    response = None
     try:
         url, headers = call.request()
         call.start()
-        with _client(call.timeout) as client:
-            response = client.post(url, headers=headers, json=call.body())
-        partial.update(call_id=response.headers.get("x-litellm-call-id"),
-                       model=response.headers.get("x-litellm-model-name"),
-                       header_cost=response.headers.get("x-litellm-response-cost"))
+        with _client(call.timeout) as client, \
+                client.stream("POST", url, headers=headers, json=call.body()) as response:
+            partial.update(call_id=response.headers.get("x-litellm-call-id"),
+                           model=response.headers.get("x-litellm-model-name"),
+                           header_cost=response.headers.get("x-litellm-response-cost"))
+            response.read()
         if response.status_code >= 400:
+            if problem := _usage_problem(partial):
+                raise LLMBadResponse(reason=problem)
             raise _classify(response.status_code, _reason(response.text))
         try:
             envelope = response.json()
@@ -236,10 +241,8 @@ def chat(messages, *, route, purpose, json_mode=False, temperature=None, thinkin
         if not getattr(error, "recorded", False):
             call.fail(error, partial)
         raise
-    except httpx.TimeoutException as exc:
-        raise call.fail(LLMTimeout(), partial) from exc
     except httpx.HTTPError as exc:
-        raise call.fail(LLMGatewayError(reason=f"连不上网关：{type(exc).__name__}"), partial) from exc
+        raise call.fail(_transport_error(exc, response, partial), partial) from exc
 
 
 def chat_stream(messages, *, route, purpose, json_mode=False, temperature=None, thinking=False,
@@ -270,19 +273,20 @@ class LLMStream:
         call = self.call
         partial, settled = {}, False
         text, reasoning, tools, finish, ended = [], [], {}, None, False
+        response = None
         try:
             url, headers = call.request()
             call.start()
             with _client(call.timeout) as client, \
                     client.stream("POST", url, headers=headers, json=call.body()) as response:
                 partial.update(call_id=response.headers.get("x-litellm-call-id"),
-                               model=response.headers.get("x-litellm-model-name"),
-                               header_cost=response.headers.get("x-litellm-response-cost"))
+                               model=response.headers.get("x-litellm-model-name"))
                 if response.status_code >= 400:
                     response.read()
                     raise _classify(response.status_code, _reason(response.text))
                 for line in response.iter_lines():
-                    if call.elapsed_ms() > call.timeout * 1000:
+                    received_ms = call.elapsed_ms()
+                    if received_ms > call.timeout * 1000:
                         raise LLMTimeout()
                     if not line.startswith("data:"):
                         continue
@@ -293,12 +297,14 @@ class LLMStream:
                     chunk = json.loads(payload)
                     if not isinstance(chunk, dict):
                         raise LLMBadResponse("模型网关返回格式错误", reason="流里的分片不是对象")
-                    if chunk.get("error") is not None:
-                        raise _stream_error(chunk["error"])
                     if chunk.get("usage") is not None:
                         partial["usage"] = chunk["usage"]
+                        if problem := _usage_problem(partial):
+                            raise LLMBadResponse(reason=problem)
                     if isinstance(chunk.get("model"), str) and chunk["model"].strip():
                         partial["body_model"] = chunk["model"]
+                    if chunk.get("error") is not None:
+                        raise _stream_error(chunk["error"])
                     for choice in chunk.get("choices") or ():
                         delta = choice.get("delta") or {}
                         if choice.get("finish_reason"):
@@ -312,17 +318,19 @@ class LLMStream:
                             function = item.get("function") or {}
                             slot["function"]["name"] += function.get("name") or ""
                             slot["function"]["arguments"] += function.get("arguments") or ""
+                        if piece:
+                            partial.setdefault("ttft_ms", received_ms)
                         if thought:
                             partial["reasoning_seen"] = True
                             reasoning.append(thought)
-                            yield "reasoning", thought
+                            yield "reasoning", clean_text(thought)
                         if piece:
-                            # 首字只认回答正文；思考和工具调用都不算。
-                            partial.setdefault("ttft_ms", call.elapsed_ms())
                             text.append(piece)
-                            yield "text", piece
+                            yield "text", clean_text(piece)
             if not ended:
                 raise LLMIncomplete()
+            if not (text or tools or _has_usage(partial.get("usage") or {})):
+                raise LLMBadResponse(reason="已收到结束标志，缺少正文、工具调用或用量")
             self.result = _finish(call, "".join(text), "".join(reasoning) or None,
                                   [tools[i] for i in sorted(tools)] or None, finish, partial)
             settled = True
@@ -331,15 +339,10 @@ class LLMStream:
             if not getattr(error, "recorded", False):
                 call.fail(error, partial)
             raise
-        except httpx.TimeoutException as exc:
-            settled = True
-            raise call.fail(LLMTimeout(), partial) from exc
         except httpx.HTTPError as exc:
             settled = True
-            raise call.fail(
-                LLMGatewayError(reason=f"连不上网关或连接中断：{type(exc).__name__}"), partial
-            ) from exc
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise call.fail(_transport_error(exc, response, partial), partial) from exc
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             settled = True
             raise call.fail(LLMBadResponse("模型网关返回格式错误", reason=repr(exc)), partial) from exc
         finally:
@@ -361,7 +364,7 @@ def sse(stream, *, done=None):
     from fastapi.responses import StreamingResponse
 
     def line(payload):
-        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        return f"data: {clean_text(json.dumps(payload, ensure_ascii=False))}\n\n"
 
     def events():
         try:
@@ -371,7 +374,10 @@ def sse(stream, *, done=None):
             yield line({"type": "done", "usage": result.usage(), "model": result.model,
                         "trace_id": result.trace_id, **(done(result) if done else {})})
         except LLMError as error:
-            yield line({"type": "error", "detail": error.detail, "status": error.status_code})
+            event = {"type": "error", "detail": clean_text(error.detail), "status": error.status_code}
+            if isinstance(error, LLMIncomplete):
+                event["incomplete"] = True
+            yield line(event)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -384,8 +390,8 @@ def _finish(call, text, reasoning, tool_calls, finish, partial):
         raise call.fail(LLMBadResponse("模型网关返回格式错误", reason=problem), partial)
     row = _row(call, partial)
     result = LLMResult(
-        text=text, route=call.route, purpose=call.purpose, trace_id=call.trace_id,
-        streamed=call.streamed, total_ms=row["total_ms"], reasoning=reasoning or None,
+        text=clean_text(text), route=call.route, purpose=call.purpose, trace_id=call.trace_id,
+        streamed=call.streamed, total_ms=row["total_ms"], reasoning=clean_text(reasoning) if reasoning else None,
         tool_calls=tool_calls or None, model=row["model"], input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"], reasoning_tokens=row["reasoning_tokens"],
         cost_usd=row["cost_usd"], ttft_ms=row["ttft_ms"], finish_reason=finish,
@@ -394,7 +400,7 @@ def _finish(call, text, reasoning, tool_calls, finish, partial):
     if call.json_mode:
         try:
             result.data = json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise call.fail(LLMBadResponse("模型没有按要求输出 JSON", reason=text[:200]), partial) from exc
     _record({**row, "status": "ok", "error": None})
     return result
@@ -402,15 +408,40 @@ def _finish(call, text, reasoning, tool_calls, finish, partial):
 
 def _usage_problem(partial):
     """用量给了但结构不对时返回原因；没给或结构正常返回 None。"""
+    header = partial.get("header_cost")
+    if header is not None and _decimal(header) is None:
+        return "费用响应头不合法"
     usage = partial.get("usage")
     if usage is None:
         return None
     if not isinstance(usage, dict):
-        return f"usage 不是对象：{str(usage)[:80]}"
-    details = usage.get("completion_tokens_details")
-    if details is not None and not isinstance(details, dict):
-        return f"completion_tokens_details 不是对象：{str(details)[:80]}"
+        return "usage 不是对象"
+    for key, value in usage.items():
+        if value is None:
+            continue
+        if key.endswith("_tokens_details"):
+            if not isinstance(value, dict):
+                return f"{key} 不是对象"
+            for name, count in value.items():
+                if name.endswith("_tokens") and count is not None and _integer(count) is None:
+                    return f"{key}.{name} 不是有效的 token 数"
+        elif key.endswith("_tokens") and _integer(value) is None:
+            return f"{key} 不是有效的 token 数"
+        elif key == "cost" and (type(value) not in (int, float) or _decimal(value) is None):
+            return "usage.cost 不是有效的美元金额"
     return None
+
+
+def _has_usage(usage):
+    """已经验证过类型的账单，至少要有一项实际数值。"""
+    for key, value in usage.items():
+        if (key.endswith("_tokens") or key == "cost") and value is not None:
+            return True
+        if key.endswith("_tokens_details") and value and any(
+            name.endswith("_tokens") and count is not None for name, count in value.items()
+        ):
+            return True
+    return False
 
 
 def _row(call, partial):
@@ -424,11 +455,16 @@ def _row(call, partial):
         reasoning = 0
     model = next((name for name in (partial.get("model"), partial.get("body_model"))
                   if isinstance(name, str) and name.strip()), None)
+    cost = partial.get("header_cost")
+    if call.streamed or cost is None:
+        amount = usage.get("cost")
+        cost = amount if type(amount) in (int, float) else None
     return {
-        "trace_id": call.trace_id, "purpose": call.purpose, "route": call.route, "model": model,
+        "trace_id": call.trace_id, "purpose": call.purpose, "route": call.route,
+        "model": clean_text(model) if model else None,
         "input_tokens": _integer(usage.get("prompt_tokens")), "output_tokens": output,
         "reasoning_tokens": reasoning,
-        "cost_usd": _decimal(usage.get("cost"), partial.get("header_cost")),
+        "cost_usd": _decimal(cost),
         "ttft_ms": partial.get("ttft_ms"), "total_ms": call.elapsed_ms(),
         "streamed": call.streamed, "thinking": bool(call.thinking),
         "gateway_call_id": partial.get("call_id"),
@@ -456,6 +492,16 @@ def _record(row):
         log.warning("llm_calls 写入失败，本次调用未记账", exc_info=True)
 
 
+def _transport_error(exc, response, partial):
+    if problem := _usage_problem(partial):
+        return LLMBadResponse(reason=problem)
+    if response is not None and response.is_success and response.num_bytes_downloaded:
+        return LLMIncomplete(reason=f"传输中断：{type(exc).__name__}")
+    if isinstance(exc, httpx.TimeoutException):
+        return LLMTimeout()
+    return LLMGatewayError(reason=f"连不上网关：{type(exc).__name__}")
+
+
 def _classify(status, reason):
     """按 HTTP 状态码（或流里带的错误码）和原因文字，归到有名字的异常。"""
     reason = f"{status}：{reason}"
@@ -474,7 +520,7 @@ def _stream_error(error):
     code = error.get("code") if isinstance(error, dict) else None
     try:
         status = int(code)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         status = 502
     return _classify(status if 400 <= status <= 599 else 502, _reason(error))
 
@@ -484,7 +530,7 @@ def _reason(error):
     if isinstance(error, str):
         try:
             error = json.loads(error).get("error", error)
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             pass
     if isinstance(error, dict):
         message, kind = error.get("message"), error.get("type")
@@ -493,7 +539,7 @@ def _reason(error):
 
 
 def _integer(value):
-    return value if type(value) is int and value >= 0 else None
+    return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
 
 
 def _decimal(*candidates):
@@ -504,20 +550,20 @@ def _decimal(*candidates):
             continue
         try:
             value = Decimal(str(raw))
-        except InvalidOperation:
+            # 单次费用最多一百万美元；账本保留十位小数以消除网关浮点尾数。
+            if value.is_finite() and 0 <= value <= 1_000_000:
+                parsed.append(value.quantize(Decimal("1e-10")).normalize())
+        except (ValueError, InvalidOperation):
             continue
-        if value.is_finite() and value >= 0:
-            # 网关头里的金额带浮点尾数（如 0.0017875999999999999），收到 10 位小数。
-            parsed.append(value.quantize(Decimal("1e-10")).normalize())
     return next((v for v in parsed if v > 0), parsed[0] if parsed else None)
 
 
 STATS = """
     SELECT purpose, route, model, count(*) AS calls,
            count(*) FILTER (WHERE status = 'ok') AS ok,
-           sum(cost_usd) AS cost_total,
-           count(cost_usd) FILTER (WHERE status = 'ok') AS cost_known,
-           avg(cost_usd) FILTER (WHERE status = 'ok') AS cost_avg,
+           sum(known_cost) AS cost_total,
+           count(known_cost) AS cost_known,
+           avg(known_cost) AS cost_avg,
            avg(input_tokens) FILTER (WHERE status = 'ok') AS input_tokens_avg,
            avg(output_tokens) FILTER (WHERE status = 'ok') AS output_tokens_avg,
            avg(reasoning_tokens) FILTER (WHERE status = 'ok') AS reasoning_tokens_avg,
@@ -525,7 +571,11 @@ STATS = """
            percentile_cont(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE status = 'ok') AS ttft_ms_p95,
            percentile_cont(0.5) WITHIN GROUP (ORDER BY total_ms) FILTER (WHERE status = 'ok') AS total_ms_p50,
            percentile_cont(0.95) WITHIN GROUP (ORDER BY total_ms) FILTER (WHERE status = 'ok') AS total_ms_p95
-    FROM llm_calls
+    FROM (
+        SELECT *, CASE WHEN status = 'ok' AND cost_usd > '-Infinity' AND cost_usd < 'Infinity'
+                       THEN cost_usd END AS known_cost
+        FROM llm_calls
+    ) AS calls
     WHERE (%(purpose)s::text IS NULL OR purpose = %(purpose)s)
       AND (%(route)s::text IS NULL OR route = %(route)s)
       AND (%(since)s::timestamptz IS NULL OR created_at >= %(since)s)
@@ -537,7 +587,7 @@ STATS = """
 def stats(*, purpose=None, route=None, since=None, trace_id=None, conn=None):
     """按用途、路由、实际模型汇总：次数、单次费用、首字延迟和总耗时的中位数与 95 分位。
 
-    cost_avg 只在有费用数据的成功调用上平均，cost_known 是这样的调用数（对照 ok 看覆盖面）。
+    cost_total、cost_avg、cost_known 都只统计费用有限的成功调用，和 ok 对照看覆盖面。
     """
     values = {"purpose": purpose, "route": route, "since": since, "trace_id": trace_id}
     if conn is not None:

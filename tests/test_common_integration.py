@@ -240,6 +240,27 @@ class ReviewIntegrationTests(IntegrationBase):
 
         return patch.object(db, "connect", lambda *args, **kwargs: Shared())
 
+    def test_stats_cost_coverage_aggregates_only_finite_successful_calls(self):
+        from fastapi.testclient import TestClient
+
+        from backend import main
+
+        # 用同结构临时表重放 0007 以前允许的行，无需修改公共库约束。
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("CREATE TEMP TABLE llm_calls AS SELECT * FROM public.llm_calls WITH NO DATA")
+        self.conn.execute("""
+            INSERT INTO llm_calls (purpose, route, model, status, cost_usd) VALUES
+                ('qa', 'r', 'm', 'ok', 0.12), ('qa', 'r', 'm', 'ok', 'NaN'),
+                ('qa', 'r', 'm', 'ok', 'Infinity'), ('qa', 'r', 'm', 'ok', '-Infinity'),
+                ('qa', 'r', 'm', 'ok', NULL), ('qa', 'r', 'm', 'incomplete', 0.05)
+        """)
+        with self.shared():
+            response = TestClient(main.app).get("/llm/stats?purpose=qa")
+        self.assertEqual(response.status_code, 200)
+        (row,) = response.json()["items"]
+        self.assertEqual([row[k] for k in ("calls", "ok", "cost_known", "cost_total", "cost_avg")],
+                         [6, 5, 1, 0.12, 0.12])
+
     def announce(self, available):
         announcement_id = f"{self.tag}-a"
         self.conn.execute("""
