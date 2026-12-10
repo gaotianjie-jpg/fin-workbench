@@ -36,6 +36,9 @@ def announced_time(milliseconds: int) -> datetime:
     return (EPOCH + timedelta(milliseconds=milliseconds)).astimezone(SHANGHAI)
 
 
+MIDNIGHT_BEFORE_OPEN = frozenset({"SH", "SZ"})
+
+
 @dataclass(frozen=True)
 class TradingCalendar:
     start: date
@@ -62,14 +65,20 @@ class TradingCalendar:
         return day.isoweekday() not in self.weekend and day not in self.holidays
 
 
-def available_at(announced_at: datetime, calendar: TradingCalendar) -> datetime:
+def available_at(announced_at: datetime, calendar: TradingCalendar,
+                 exchange: str | None = None) -> datetime:
+    """公告几点起算"能用"。exchange 取 SH、SZ、BJ，未知时按最保守的算。"""
     if announced_at.tzinfo is None or announced_at.utcoffset() is None:
         raise ValueError("挂网时间必须带时区")
     local = announced_at.astimezone(SHANGHAI)
     day = local.date()
-    # 上海零点按时刻未知处理，顺延到下一交易日开盘前。
-    if calendar.trading_day(day) and time.min < local.time() <= time(15):
-        return datetime.combine(day, time(15), SHANGHAI)
+    if calendar.trading_day(day):
+        if time.min < local.time() <= time(15):
+            return datetime.combine(day, time(15), SHANGHAI)
+        # 上海零点其实是"只有日期、没有时刻"。实测沪深标着某日零点的公告，当日凌晨已经挂网，
+        # 所以记当日开盘前可用；北交所没有同样的实测依据，仍顺延到下一交易日。
+        if local.time() == time.min and exchange in MIDNIGHT_BEFORE_OPEN:
+            return datetime.combine(day, time(9, 15), SHANGHAI)
     day += timedelta(days=1)
     while not calendar.trading_day(day):
         day += timedelta(days=1)

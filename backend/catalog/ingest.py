@@ -123,7 +123,7 @@ def catalog_row(item: dict, calendar: TradingCalendar) -> dict:
         "official_url": official_url(item["adjunctUrl"]),
         "announcement_time_ms": millis,
         "announced_at": announced,
-        "available_at": available_at(announced, calendar),
+        "available_at": available_at(announced, calendar, code[-2:] if code != source_code else None),
         "local_path": None,
         "sha256": None,
     }
