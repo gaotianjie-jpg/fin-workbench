@@ -7,11 +7,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
 
-from backend import main
 from backend.catalog import __main__ as collector
 from backend.catalog import pdf_volume
+from backend.extraction.pages import OriginalUnavailable, read_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,12 +51,12 @@ def test_api_reports_missing_drive_and_missing_file_separately():
     with TemporaryDirectory(dir=ROOT) as temp, patch.dict(os.environ, PDF_ARCHIVE_DIR=temp):
         root = Path(temp)
         for is_mounted in (False, True):  # 后者模拟宿主机拔盘、容器挂载项尚在但盘标已消失。
-            with patch.object(pdf_volume, "mounted", return_value=is_mounted), pytest.raises(HTTPException) as exc:
-                main.archive_pages(archive)
+            with patch.object(pdf_volume, "mounted", return_value=is_mounted), pytest.raises(OriginalUnavailable) as exc:
+                read_pages(archive)
             assert (exc.value.status_code, exc.value.detail) == (503, "请插上 Lexar 外置盘")
         (root / pdf_volume.MARKER).write_bytes(pdf_volume.SIGNATURE)
-        with patch.object(pdf_volume, "mounted", return_value=True), pytest.raises(HTTPException) as exc:
-            main.archive_pages(archive)
+        with patch.object(pdf_volume, "mounted", return_value=True), pytest.raises(OriginalUnavailable) as exc:
+            read_pages(archive)
         assert exc.value.status_code == 409
         assert not (root / "2025").exists()
 

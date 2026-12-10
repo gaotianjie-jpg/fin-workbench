@@ -1,6 +1,8 @@
 # A 股事件投研工作台
 
-课程第 0–2 课的本地工程骨架。采集器登记公告和原件，FastAPI 通过 LiteLLM 抽取回购字段，把通过逐页核对的结果写入 PostgreSQL。网页首页显示五项服务的健康状态，事件页可翻页查看目录、打开官方原件。项目版本为 v0.1.0。
+课程全程围绕的本地系统。采集器登记公告和原件，FastAPI 通过 LiteLLM 抽取回购字段，把通过逐页核对的结果写入 PostgreSQL。网页首页显示各环节的效果数字和五项服务的健康状态，事件页可筛选目录，核验页左边抽字段、右边看原件并标出原句。项目版本为 v0.1.0。
+
+在这个仓库上加功能，先读[开发约定](docs/开发约定.md)：公共层怎么调、新东西放哪、怎么测、开发环境怎么起。
 
 ## 启动
 
@@ -43,9 +45,11 @@ make verify-catalog START=2023-12-08 END=2023-12-09
 
 不带日期时检查库内有公告的日期，以及审计显示应有公告但整天未取得编号的日期。指定区间时也检查库内为空的日期。每个日期只向三个板块各查一次总数，与对应板块在库内的不同编号数比较。差额为“接口减库内”，任一板块不符就以非零退出，并为缺数日期打印单日补抓命令。补抓后可在审计表查看历次差额。
 
-在网关配置应用虚拟密钥的预算和限流，将密钥填入 `LITELLM_API_KEY` 后运行 `make up` 使其生效。学习者在第 2 课替换 [提示词占位](prompts/buyback_extract/v1.md) 后，即可从接口文档执行 `POST /announcements/{announcement_id}/extract`。每次执行会通过网关发起一次模型调用。占位尚在、尚未归档或原件校验失败会提前返回。首次运行可先用 `GET /announcements?limit=30&offset=0` 查已入库的编号。
+在网关配置应用虚拟密钥的预算和限流，将密钥填入 `LITELLM_API_KEY` 后运行 `make up` 使其生效。学习者在第 2 课到网页的提示词编辑器（`/prompts/buyback_extract`）写好并保存 v1 后，即可在核验页点抽取，或从接口文档执行 `POST /announcements/{announcement_id}/extract`。每次执行会通过网关发起一次模型调用。v1 还没写、尚未归档或原件校验失败会提前返回。可选参数 `prompt_version` 选提示词版本（备课用的参考版是 [ref](prompts/buyback_extract/ref.md)），`route` 选网关路由，`save=false` 只抽不入库，`report=true` 在核对不通过时也返回逐字段的原因。首次运行可先用 `GET /announcements?limit=30&offset=0` 查已入库的编号，列表支持按主题、是否已有原件、证券代码、日期范围和标题关键词筛选。
 
-v1 字段有首次预案日、阶段、用途、资金来源、金额上下限、价格上限、已回购金额。返回格式由 [字段字典](backend/buyback.py) 定义。有值的字段保存原文值、从 1 起算的页码、原句和核对结果，未披露字段保留空值。程序以十进制数换算元、万元、亿元，拒绝倒置的上下限、错误页码和无法匹配的引文。重复抽取返回本次结果，相同公告、提示词版本和模型只入库一次。
+v1 字段有首次预案日、阶段、用途、资金来源、金额上下限、价格上限、已回购金额。返回格式由 [字段字典](backend/buyback.py) 定义。有值的字段保存原文值、从 1 起算的页码、原句和核对结果，未披露字段保留空值。程序以十进制数换算元、万元、亿元，拒绝倒置的上下限、错误页码和无法匹配的引文。模型抄对了内容、只在版面的空格和换行上走样时，程序在核对前把原句对回原文的写法并在证据里标明，内容有出入的仍判不通过。重复抽取返回本次结果，相同公告、提示词版本和实际模型只入库一次。
+
+所有模型调用都经 `backend/common/llm.py`，逐次把路由、实际模型、token（含思考）、费用、首字延迟和总耗时记进 `llm_calls`。各课量出来的效果数字登记在 `effect_metrics`，网页上的对错判定记在 `feedback`，学习者在网页上写的提示词存在 `prompt_versions`，告警记在 `alerts`。`make notifier` 在宿主机上轮询未确认的告警并弹出 Mac 系统通知。
 
 ## 时点和网页口径
 
@@ -54,7 +58,7 @@ v1 字段有首次预案日、阶段、用途、资金来源、金额上下限�
 - 规则或日历变更后运行 `make recompute-available`。该命令用目录中的 `announcement_time_ms` 重算并报告改动行数。同一公告已有回购事件的，事件行保留写入时快照，时点查询与新账本登记按目录当前可用时间判断。
 - 六位证券代码中，首位 0、3 记 SZ，6 记 SH，4、8 及 920 开头记 BJ。沪市 B 股 900 开头记 SH，深市 B 股 200 开头记 SZ。未识别的来源代码原样登记，交易所留空，事件页显示“代码待核实”。待核实公告可在 `pending_security_codes` 按编号查看，确认交易所后再写入回购事件。
 - 回购按证券代码和首次预案日串联。缺首次预案日的记录按公告编号独立保留。读截至某时点的版本使用 `fn_get_buyback_as_of(timestamptz)`。它按公告可用时间取数，入库时间单独记录。
-- 顶栏岗位选择在浏览器会话内保存。历史回放控件预留到第 8 课。今日花费使用上海自然日汇总网关日志中的美元金额，读取失败显示“暂不可读”。首页“探测失败”表示该条探测路径未成功，数据库探测经过后端。
+- 顶栏的岗位和历史时点保存在浏览器 cookie（`wb_role`、`wb_asof`）里，改完刷新当前页；网页向后端取数时用请求头 `X-Workbench-Role` 和 `X-Workbench-As-Of` 带过去，后端在事务里写进会话变量，SQL 用 `app_role()`、`app_as_of()` 读取。只选日期时表示当天 15:00（上海）收盘时能知道的信息，回放中顶栏下方有黄色提示条，公告目录只列当时已可用的公告。今日花费使用上海自然日汇总网关日志中的美元金额，读取失败显示“暂不可读”。首页“探测失败”表示该条探测路径未成功，数据库探测经过后端。
 
 逐表逐列的定义和更新规则见[数据字典](docs/数据字典.md)。
 
@@ -62,21 +66,26 @@ v1 字段有首次预案日、阶段、用途、资金来源、金额上下限�
 
 ```text
 compose.yaml · Makefile · .env.example
+mk/                       各工作流的 make 目标，根 Makefile 自动包含
 infra/                    数据库初始化、迁移专用编排和网关配置
-alembic.ini · migrations/  业务表、用户与岗位、待核实清单、时点函数及授权
-pyproject.toml · backend/ FastAPI、费用、回购抽取及账本校验
-  backend/catalog/        巨潮目录、归档、断点和交易日历
-prompts/buyback_extract/  第 2 课学习者的 v1 提示词
-web/                      npm 项目、Dockerfile、六个页面和固定栏
+  infra/compose/          各工作流新增服务的编排文件，自动并入 compose 命令
+alembic.ini · migrations/  业务表、用户与岗位、待核实清单、时点函数、公共层的表及授权
+pyproject.toml · backend/ FastAPI 入口、费用、回购核对规则及账本校验
+  backend/common/         公共层：数据库入口、请求上下文、调模型、效果数字、反馈、提示词、告警
+  backend/extraction/     回购抽取服务、原句对齐、读原件
+  backend/catalog/        巨潮目录、归档、断点、交易日历和公告接口
+prompts/buyback_extract/  第 2 课学习者的 v1 占位和备课用的参考版 ref
+web/                      npm 项目、Dockerfile、页面、公共组件、导航配置和各课提示卡
 tests/                    离线规则、采集恢复、接口及数据库集成测试
-scripts/check_public.py   PDF、大文件和私有名单检查
-.github/workflows/ci.yml  Ruff、pytest、数据库集成和公开检查
+docs/                     开发约定、数据字典、项目生命周期
+scripts/                  公开检查、开发用一次性数据库、告警通知器、课前检查
+.github/workflows/ci.yml  Ruff、pytest、数据库集成、网页测试与构建和公开检查
 .pre-commit-config.yaml · .gitleaks.toml · .gitignore
 ```
 
 ## 测试和公开边界
 
-后端使用 Python 3.12。在仓库根目录运行 `uv run pytest -q` 和 `uv run ruff check .`。本机数据库完成迁移并映射端口后，`make test-db` 从本机 `.env` 读取数据库密码，在回滚事务中测试角色、只增约束和时点。CI 使用一次性 pgvector 数据库。`make eval` 留到第 3 课，`make backup` 和 `make restore` 留到第 10 课。
+后端使用 Python 3.12。在仓库根目录运行 `uv run pytest -q` 和 `uv run ruff check .`，网页在 `web/` 下运行 `npm test` 和 `npm run build`。开发用的一次性数据库用 `make dev-db NAME=名字 PORT=端口` 起，设置 `WORKBENCH_TEST_DATABASE_URL` 指向它即可连同数据库集成测试一起跑。`make lesson-check N=课次` 运行那一课的课前检查。本机数据库完成迁移并映射端口后，`make test-db` 从本机 `.env` 读取数据库密码，在回滚事务中测试角色、只增约束和时点。CI 使用一次性 pgvector 数据库。`make eval` 留到第 3 课，`make backup` 和 `make restore` 留到第 10 课。
 
 公开仓库只放代码、配置样例、提示词和虚构测试。真实密钥留在本机，原件、原文样本、归档、数据库及备份放仓库外。安装 pre-commit 后执行 `pre-commit install` 可启用本机检查。公开检查拦截 PDF、超过 5 MiB 的文件及私有配置。本机名单放在 `~/.config/fin-workbench/private-denylist.txt`，每行一个词条，文件不存在时跳过名单检查。CI 默认没有本机名单。远程仓库和主分支保护需在建远程仓库后配置。
 

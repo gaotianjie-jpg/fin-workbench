@@ -19,3 +19,6 @@ node_modules/
 .next/
 out/
 .DS_Store
+# next dev 自动生成给 AI 代理看的说明，已在 web/next.config.mjs 里关掉
+web/AGENTS.md
+web/CLAUDE.md

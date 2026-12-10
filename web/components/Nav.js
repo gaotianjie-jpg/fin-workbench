@@ -3,14 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const pages = [
-  ["/", "首页"], ["/events", "事件雷达和原件核验"], ["/query", "智能问数"],
-  ["/knowledge", "知识问答"], ["/investigator", "小侦探工作间"], ["/ledger", "账本、评测和运维"],
-];
-
-export default function Nav() {
+// 导航项来自 web/config/nav/*.json，由 layout 读好传进来。
+export default function Nav({ items }) {
   const here = usePathname();
-  return <nav aria-label="工作台页面">{pages.map(([url, name]) =>
-    <Link href={url} key={url} aria-current={url === here ? "page" : undefined}>{name}</Link>
+  const current = items.filter(item => item.href === "/" ? here === "/" : here === item.href || here.startsWith(item.href + "/"))
+    .sort((a, b) => b.href.length - a.href.length)[0]?.href;
+  return <nav aria-label="工作台页面">{items.map(item =>
+    <Link href={item.href} key={item.href} aria-current={item.href === current ? "page" : undefined}>{item.label}</Link>
   )}</nav>;
 }

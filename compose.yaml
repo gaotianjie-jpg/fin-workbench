@@ -72,6 +72,8 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgresql://fw_app:${APP_DB_PASSWORD:?请配置应用密码}@postgres:5432/workbench
+      # 只读分析账号：智能问数执行模型写的查询时用它，数据库层面只能读。
+      ANALYST_DATABASE_URL: postgresql://ro_analyst:${ANALYST_DB_PASSWORD:?请配置只读密码}@postgres:5432/workbench
       COST_DATABASE_URL: postgresql://fw_app:${APP_DB_PASSWORD:?请配置应用密码}@postgres:5432/litellm
       LITELLM_BASE_URL: http://litellm:4000/v1
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}

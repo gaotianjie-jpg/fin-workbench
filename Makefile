@@ -1,4 +1,8 @@
-COMPOSE ?= docker compose
+# 所有 compose 命令都用 $(COMPOSE)：它固定带上 compose.yaml 和 infra/compose/ 下各工作流的编排文件
+# （目录里没有 .yaml 文件时等同于只用 compose.yaml）。DOCKER_COMPOSE 可换成别的 compose 程序。
+DOCKER_COMPOSE ?= docker compose
+COMPOSE_FILES := compose.yaml $(sort $(wildcard infra/compose/*.yaml))
+COMPOSE ?= $(DOCKER_COMPOSE) $(foreach file,$(COMPOSE_FILES),-f $(file))
 PYTHON ?= python3
 PDF ?= none
 PDF_ARCHIVE_DIR ?= /Volumes/Lexar/fin-workbench-data/pdfs
@@ -6,7 +10,7 @@ PGDATA_IMAGE ?= /Volumes/Lexar/fin-workbench-data/pgdata.sparseimage
 PGDATA_MOUNT ?= /Volumes/fw-pgdata
 export START END PDF PDF_ARCHIVE_DIR
 .DEFAULT_GOAL := up
-.PHONY: up down mount-data safe-stop bootstrap test test-db eval ingest-catalog verify-catalog recompute-available backup restore
+.PHONY: up down mount-data safe-stop bootstrap test test-db eval ingest-catalog verify-catalog recompute-available backup restore dev-db lesson-check notifier
 
 # 初始化数据库并启动五个服务。
 up: bootstrap
@@ -30,9 +34,9 @@ safe-stop:
 # 等数据库就绪后执行迁移，再等待全部服务健康。
 bootstrap: mount-data
 	$(COMPOSE) up -d --wait postgres
-	$(COMPOSE) -f compose.yaml -f infra/migrate.yaml run --build --rm --no-deps backend alembic upgrade head
+	$(COMPOSE) -f infra/migrate.yaml run --build --rm --no-deps backend alembic upgrade head
 	@pdf_flags="$$( $(PYTHON) -m backend.catalog.pdf_volume )" || exit $$?; \
-	$(COMPOSE) -f compose.yaml $$pdf_flags up --build -d --wait
+	$(COMPOSE) $$pdf_flags up --build -d --wait
 
 # 用当前解释器运行离线测试，可用 PYTHON 选定环境。
 test:
@@ -71,3 +75,22 @@ backup:
 # 恢复从第 10 课开始。
 restore:
 	@echo '第 10 课加'; exit 1
+
+# 起一个开发用的一次性数据库并跑好迁移：make dev-db NAME=07 PORT=5507。
+# 再拷一份回购公告目录进来用 scripts/dev_db.sh seed <名字>，用完 scripts/dev_db.sh down <名字>。
+dev-db:
+	@test -n "$(NAME)" && test -n "$(PORT)" || { echo '请设置 NAME=名字 PORT=端口，例如 make dev-db NAME=07 PORT=5507'; exit 2; }
+	scripts/dev_db.sh up "$(NAME)" "$(PORT)"
+
+# 课前检查：make lesson-check N=02 跑 scripts/lesson_check/02.sh，全部就绪才返回 0。
+lesson-check:
+	@test -n "$(N)" || { echo '请设置 N=课次（两位数），例如 make lesson-check N=02'; exit 2; }
+	@if [ -f "scripts/lesson_check/$(N).sh" ]; then sh "scripts/lesson_check/$(N).sh"; else echo '这一课还没有课前检查'; exit 1; fi
+
+# 在宿主机上跑告警通知器：有新的未确认告警就弹 Mac 系统通知。BACKEND 可指到别的后端。
+BACKEND ?= http://127.0.0.1:8000
+notifier:
+	$(PYTHON) scripts/notifier.py --backend "$(BACKEND)"
+
+# 各工作流自己的目标放在 mk/<工作流>.mk，这里统一包含。
+-include mk/*.mk
