@@ -14,7 +14,7 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -65,6 +65,16 @@ class LLMBadResponse(LLMError):
     status_code, status, detail = 502, "bad_response", "模型返回的格式不对"
 
 
+class LLMIncomplete(LLMError):
+    """流式回答没有正常结束：既没收到结束原因，也没收到 [DONE]。"""
+
+    status_code, status, detail = 502, "incomplete", "模型的回答没有传完就断了"
+
+
+# 这几项由 chat 的参数决定并记进账本，不许从 extra 里改。
+RESERVED = frozenset({"model", "messages", "enable_thinking", "stream", "stream_options"})
+
+
 @dataclass
 class LLMResult:
     text: str
@@ -77,9 +87,9 @@ class LLMResult:
     model: str | None = None  # 网关实际转给的模型，如 dashscope/qwen3.7-plus
     input_tokens: int | None = None
     output_tokens: int | None = None  # 含思考
-    reasoning_tokens: int | None = None
+    reasoning_tokens: int | None = None  # 网关给了思考正文却没给数时为 None（不知道）
     cost_usd: Decimal | None = None
-    ttft_ms: int | None = None  # 首字延迟：发出请求到收到回答正文第一个字；非流式为 None
+    ttft_ms: int | None = None  # 首字延迟：请求发出到收到回答正文第一段；非流式、没有正文时为 None
     total_ms: int = 0
     finish_reason: str | None = None
     gateway_call_id: str | None = None
@@ -112,18 +122,23 @@ class _Call:
     tool_choice: Any = None
     extra: dict | None = None
     streamed: bool = False
-    started: float = field(default_factory=time.monotonic)
+    started: float | None = None  # 请求真正发出的时刻，首字延迟和总耗时都从这里算
 
     def __post_init__(self):
         if not self.purpose or not self.purpose.strip():
             raise ValueError("purpose 必填：说明这次调用的用途，如 extract、qa")
         if not self.route:
             raise ValueError("route 必填：网关里的路由名，如 buyback")
+        clash = sorted(set(self.extra or {}) & RESERVED)
+        if clash:
+            # 账上记的路由、思考开关、是否流式必须和实际发出去的一致。
+            raise ValueError(f"extra 里不能带 {'、'.join(clash)}：请用 chat 的同名参数")
         if not self.trace_id or not TRACE_ID.fullmatch(self.trace_id):
             self.trace_id = uuid.uuid4().hex
 
     def body(self):
-        body = {"model": self.route, "messages": self.messages, "enable_thinking": bool(self.thinking)}
+        body = dict(self.extra or {})
+        body.update(model=self.route, messages=self.messages, enable_thinking=bool(self.thinking))
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         if self.temperature is not None:
@@ -137,7 +152,6 @@ class _Call:
         if self.streamed:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
-        body.update(self.extra or {})
         return body
 
     def request(self):
@@ -152,21 +166,16 @@ class _Call:
         }
         return base.rstrip("/") + "/chat/completions", headers
 
-    def elapsed_ms(self):
-        return int((time.monotonic() - self.started) * 1000)
+    def start(self):
+        self.started = time.monotonic()
 
-    def result(self, text, **values):
-        return LLMResult(text=text, route=self.route, purpose=self.purpose, trace_id=self.trace_id,
-                         streamed=self.streamed, total_ms=self.elapsed_ms(), **values)
+    def elapsed_ms(self):
+        return 0 if self.started is None else int((time.monotonic() - self.started) * 1000)
 
     def fail(self, error, partial=None):
-        """失败也记一行；已经花掉的 token 和费用照记。"""
-        partial = partial or {}
-        _record({
-            **_row(self, partial.get("model"), partial.get("usage"), partial.get("cost"),
-                   partial.get("ttft_ms"), partial.get("call_id")),
-            "status": error.status, "error": str(error.reason)[:500],
-        })
+        """失败也记一行；已经收到的 token 和费用照记。返回 error，方便 raise call.fail(...)。"""
+        _record({**_row(self, partial or {}), "status": error.status, "error": str(error.reason)[:500]})
+        error.recorded = True
         return error
 
 
@@ -178,8 +187,10 @@ def chat(messages, *, route, purpose, json_mode=False, temperature=None, thinkin
     route 是网关路由名；purpose 是用途标签，记进 llm_calls 供各课统计。
     json_mode=True 时要求模型输出 JSON 并解析进 result.data（提示词里要出现 JSON 字样）。
     stream=True 时内部走流式、收齐再返回，这样能量到首字延迟。
-    失败抛 LLMError 的子类：LLMTimeout、LLMRateLimited、LLMGatewayError、
-    LLMBadResponse、LLMNotConfigured。
+    extra 是原样并进请求体的其他参数（如 top_p），不能带 model、messages、enable_thinking、
+    stream、stream_options。
+    失败抛 LLMError 的子类：LLMTimeout、LLMRateLimited、LLMGatewayError、LLMBadResponse、
+    LLMIncomplete（流没传完就断了）、LLMNotConfigured。
     """
     if stream:
         running = chat_stream(
@@ -192,36 +203,43 @@ def chat(messages, *, route, purpose, json_mode=False, temperature=None, thinkin
         return running.result
     call = _Call(messages, route, purpose, json_mode, temperature, thinking, max_tokens, timeout,
                  trace_id, tools, tool_choice, extra)
+    partial = {}
     try:
         url, headers = call.request()
-    except LLMError as error:
-        raise call.fail(error) from None
-    try:
+        call.start()
         with _client(call.timeout) as client:
             response = client.post(url, headers=headers, json=call.body())
+        partial.update(call_id=response.headers.get("x-litellm-call-id"),
+                       model=response.headers.get("x-litellm-model-name"),
+                       header_cost=response.headers.get("x-litellm-response-cost"))
+        if response.status_code >= 400:
+            raise _classify(response.status_code, _reason(response.text))
+        try:
+            envelope = response.json()
+            if not isinstance(envelope, dict):
+                raise TypeError("响应不是对象")
+            partial["usage"] = envelope.get("usage")
+            partial["body_model"] = envelope.get("model")
+            choice = envelope["choices"][0]
+            message = choice["message"]
+            text = message.get("content") or ""
+            if not isinstance(text, str):
+                raise TypeError("content 的类型不对")
+            thought = message.get("reasoning_content")
+            partial["reasoning_seen"] = bool(thought)
+            answer = (text, thought if isinstance(thought, str) else None,
+                      message.get("tool_calls"), choice.get("finish_reason"))
+        except Exception as exc:
+            raise LLMBadResponse("模型网关返回格式错误", reason=repr(exc)) from exc
+        return _finish(call, *answer, partial)
+    except LLMError as error:
+        if not getattr(error, "recorded", False):
+            call.fail(error, partial)
+        raise
     except httpx.TimeoutException as exc:
-        raise call.fail(LLMTimeout()) from exc
+        raise call.fail(LLMTimeout(), partial) from exc
     except httpx.HTTPError as exc:
-        raise call.fail(LLMGatewayError(reason=f"连不上网关：{type(exc).__name__}")) from exc
-    partial = {"call_id": response.headers.get("x-litellm-call-id"),
-               "model": response.headers.get("x-litellm-model-name")}
-    if response.status_code >= 400:
-        raise call.fail(_http_error(response.status_code, response.text), partial)
-    try:
-        envelope = response.json()
-        message = envelope["choices"][0]["message"]
-        text = message.get("content") or ""
-        usage = envelope.get("usage") or {}
-        if not isinstance(text, str) or not isinstance(usage, dict):
-            raise TypeError("content 或 usage 的类型不对")
-        finish = envelope["choices"][0].get("finish_reason")
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise call.fail(LLMBadResponse("模型网关返回格式错误", reason=repr(exc)), partial) from exc
-    partial["model"] = partial["model"] or envelope.get("model")
-    partial["usage"] = usage
-    partial["cost"] = _decimal(response.headers.get("x-litellm-response-cost"), usage.get("cost"))
-    return _finish(call, text, message.get("reasoning_content"), message.get("tool_calls"),
-                   finish, partial)
+        raise call.fail(LLMGatewayError(reason=f"连不上网关：{type(exc).__name__}"), partial) from exc
 
 
 def chat_stream(messages, *, route, purpose, json_mode=False, temperature=None, thinking=False,
@@ -230,7 +248,8 @@ def chat_stream(messages, *, route, purpose, json_mode=False, temperature=None, 
     """流式调用。for 循环逐段拿回答正文；循环结束后 .result 是完整的 LLMResult。
 
     要同时拿思考内容，用 .events()，它逐个给出 ("reasoning" 或 "text", 文字)。
-    timeout 是整次调用的总时限。
+    请求在开始迭代时才发出，计时也从那一刻起。timeout 是整次调用的总时限。
+    流没有正常结束（既没有结束原因也没有 [DONE]）时，迭代到最后抛 LLMIncomplete。
     """
     return LLMStream(_Call(messages, route, purpose, json_mode, temperature, thinking, max_tokens,
                            timeout, trace_id, tools, tool_choice, extra, streamed=True))
@@ -249,18 +268,19 @@ class LLMStream:
 
     def events(self):
         call = self.call
-        partial, done = {}, False
-        text, reasoning, tools, finish = [], [], {}, None
+        partial, settled = {}, False
+        text, reasoning, tools, finish, ended = [], [], {}, None, False
         try:
             url, headers = call.request()
+            call.start()
             with _client(call.timeout) as client, \
                     client.stream("POST", url, headers=headers, json=call.body()) as response:
-                partial["call_id"] = response.headers.get("x-litellm-call-id")
-                partial["model"] = response.headers.get("x-litellm-model-name")
-                header_cost = response.headers.get("x-litellm-response-cost")
+                partial.update(call_id=response.headers.get("x-litellm-call-id"),
+                               model=response.headers.get("x-litellm-model-name"),
+                               header_cost=response.headers.get("x-litellm-response-cost"))
                 if response.status_code >= 400:
                     response.read()
-                    raise _http_error(response.status_code, response.text)
+                    raise _classify(response.status_code, _reason(response.text))
                 for line in response.iter_lines():
                     if call.elapsed_ms() > call.timeout * 1000:
                         raise LLMTimeout()
@@ -268,20 +288,23 @@ class LLMStream:
                         continue
                     payload = line[5:].strip()
                     if payload == "[DONE]":
+                        ended = True
                         break
                     chunk = json.loads(payload)
-                    if "error" in chunk:
-                        raise LLMGatewayError(reason=_reason(chunk["error"]))
-                    if isinstance(chunk.get("usage"), dict):
+                    if not isinstance(chunk, dict):
+                        raise LLMBadResponse("模型网关返回格式错误", reason="流里的分片不是对象")
+                    if chunk.get("error") is not None:
+                        raise _stream_error(chunk["error"])
+                    if chunk.get("usage") is not None:
                         partial["usage"] = chunk["usage"]
+                    if isinstance(chunk.get("model"), str) and chunk["model"].strip():
+                        partial["body_model"] = chunk["model"]
                     for choice in chunk.get("choices") or ():
                         delta = choice.get("delta") or {}
-                        finish = choice.get("finish_reason") or finish
+                        if choice.get("finish_reason"):
+                            finish, ended = choice["finish_reason"], True
                         thought, piece = delta.get("reasoning_content"), delta.get("content")
-                        calls = delta.get("tool_calls") or ()
-                        if (piece or calls) and "ttft_ms" not in partial:
-                            partial["ttft_ms"] = call.elapsed_ms()
-                        for item in calls:
+                        for item in delta.get("tool_calls") or ():
                             slot = tools.setdefault(item.get("index", 0), {
                                 "id": None, "type": "function",
                                 "function": {"name": "", "arguments": ""}})
@@ -290,37 +313,38 @@ class LLMStream:
                             slot["function"]["name"] += function.get("name") or ""
                             slot["function"]["arguments"] += function.get("arguments") or ""
                         if thought:
+                            partial["reasoning_seen"] = True
                             reasoning.append(thought)
                             yield "reasoning", thought
                         if piece:
+                            # 首字只认回答正文；思考和工具调用都不算。
+                            partial.setdefault("ttft_ms", call.elapsed_ms())
                             text.append(piece)
                             yield "text", piece
-            partial["cost"] = _decimal((partial.get("usage") or {}).get("cost"), header_cost)
-            if "usage" not in partial and not text and not tools:
-                raise LLMBadResponse("模型网关返回格式错误", reason="流里没有内容也没有用量")
+            if not ended:
+                raise LLMIncomplete()
             self.result = _finish(call, "".join(text), "".join(reasoning) or None,
                                   [tools[i] for i in sorted(tools)] or None, finish, partial)
-            done = True
+            settled = True
         except LLMError as error:
-            done = True
-            # _finish 里解析 JSON 失败时已经记过一行，这里不重复记。
+            settled = True
             if not getattr(error, "recorded", False):
                 call.fail(error, partial)
             raise
         except httpx.TimeoutException as exc:
-            done = True
+            settled = True
             raise call.fail(LLMTimeout(), partial) from exc
         except httpx.HTTPError as exc:
-            done = True
+            settled = True
             raise call.fail(
                 LLMGatewayError(reason=f"连不上网关或连接中断：{type(exc).__name__}"), partial
             ) from exc
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            done = True
+            settled = True
             raise call.fail(LLMBadResponse("模型网关返回格式错误", reason=repr(exc)), partial) from exc
         finally:
-            if not done:
-                # 调用方没读完就走了（例如浏览器断开），照样留一行。
+            if not settled:
+                # 调用方没读完就走了（例如浏览器断开），照样留一行，已收到的用量和费用照记。
                 error = LLMError(reason="调用方提前结束了流")
                 error.status = "aborted"
                 call.fail(error, partial)
@@ -354,41 +378,60 @@ def sse(stream, *, done=None):
 
 
 def _finish(call, text, reasoning, tool_calls, finish, partial):
-    usage = partial.get("usage") or {}
-    details = usage.get("completion_tokens_details") or {}
-    result = call.result(
-        text, reasoning=reasoning or None, tool_calls=tool_calls or None, model=partial.get("model"),
-        input_tokens=_integer(usage.get("prompt_tokens")),
-        output_tokens=_integer(usage.get("completion_tokens")),
-        reasoning_tokens=_integer(details.get("reasoning_tokens"))
-        if usage.get("completion_tokens") is not None else None,
-        cost_usd=partial.get("cost"), ttft_ms=partial.get("ttft_ms"), finish_reason=finish,
-        gateway_call_id=partial.get("call_id"),
+    problem = _usage_problem(partial)
+    if problem:
+        # 回答拿到了，但用量结构不对，记不准账：按格式错误处理，能认出来的数照记。
+        raise call.fail(LLMBadResponse("模型网关返回格式错误", reason=problem), partial)
+    row = _row(call, partial)
+    result = LLMResult(
+        text=text, route=call.route, purpose=call.purpose, trace_id=call.trace_id,
+        streamed=call.streamed, total_ms=row["total_ms"], reasoning=reasoning or None,
+        tool_calls=tool_calls or None, model=row["model"], input_tokens=row["input_tokens"],
+        output_tokens=row["output_tokens"], reasoning_tokens=row["reasoning_tokens"],
+        cost_usd=row["cost_usd"], ttft_ms=row["ttft_ms"], finish_reason=finish,
+        gateway_call_id=row["gateway_call_id"],
     )
-    if result.reasoning_tokens is None and result.output_tokens is not None:
-        result.reasoning_tokens = 0
     if call.json_mode:
         try:
             result.data = json.loads(text)
         except ValueError as exc:
-            error = call.fail(LLMBadResponse("模型没有按要求输出 JSON", reason=text[:200]), partial)
-            error.recorded = True
-            raise error from exc
-    _record({**_row(call, result.model, usage, result.cost_usd, result.ttft_ms,
-                    result.gateway_call_id), "status": "ok", "error": None})
+            raise call.fail(LLMBadResponse("模型没有按要求输出 JSON", reason=text[:200]), partial) from exc
+    _record({**row, "status": "ok", "error": None})
     return result
 
 
-def _row(call, model, usage, cost, ttft_ms, call_id):
-    usage = usage or {}
-    details = usage.get("completion_tokens_details") or {}
+def _usage_problem(partial):
+    """用量给了但结构不对时返回原因；没给或结构正常返回 None。"""
+    usage = partial.get("usage")
+    if usage is None:
+        return None
+    if not isinstance(usage, dict):
+        return f"usage 不是对象：{str(usage)[:80]}"
+    details = usage.get("completion_tokens_details")
+    if details is not None and not isinstance(details, dict):
+        return f"completion_tokens_details 不是对象：{str(details)[:80]}"
+    return None
+
+
+def _row(call, partial):
+    """从已经收到的东西里拼出账本的一行。任何形状的输入都不抛异常。"""
+    usage = partial.get("usage") if isinstance(partial.get("usage"), dict) else {}
+    details = usage.get("completion_tokens_details")
     output = _integer(usage.get("completion_tokens"))
+    reasoning = _integer(details.get("reasoning_tokens")) if isinstance(details, dict) else None
+    if reasoning is None and details is None and output is not None and not partial.get("reasoning_seen"):
+        # 没有思考正文、也没有明细：就是没思考。给了思考正文却没给数的，留空表示不知道。
+        reasoning = 0
+    model = next((name for name in (partial.get("model"), partial.get("body_model"))
+                  if isinstance(name, str) and name.strip()), None)
     return {
         "trace_id": call.trace_id, "purpose": call.purpose, "route": call.route, "model": model,
         "input_tokens": _integer(usage.get("prompt_tokens")), "output_tokens": output,
-        "reasoning_tokens": None if output is None else (_integer(details.get("reasoning_tokens")) or 0),
-        "cost_usd": cost, "ttft_ms": ttft_ms, "total_ms": call.elapsed_ms(),
-        "streamed": call.streamed, "thinking": bool(call.thinking), "gateway_call_id": call_id,
+        "reasoning_tokens": reasoning,
+        "cost_usd": _decimal(usage.get("cost"), partial.get("header_cost")),
+        "ttft_ms": partial.get("ttft_ms"), "total_ms": call.elapsed_ms(),
+        "streamed": call.streamed, "thinking": bool(call.thinking),
+        "gateway_call_id": partial.get("call_id"),
     }
 
 
@@ -413,8 +456,9 @@ def _record(row):
         log.warning("llm_calls 写入失败，本次调用未记账", exc_info=True)
 
 
-def _http_error(status, body):
-    reason = f"HTTP {status}：{_reason(body)}"
+def _classify(status, reason):
+    """按 HTTP 状态码（或流里带的错误码）和原因文字，归到有名字的异常。"""
+    reason = f"{status}：{reason}"
     lowered = reason.lower()
     if status == 429 or "budget" in lowered or "rate limit" in lowered:
         return LLMRateLimited(reason=reason)
@@ -425,6 +469,16 @@ def _http_error(status, body):
     return LLMGatewayError(reason=reason)
 
 
+def _stream_error(error):
+    """流里带的错误和 HTTP 层的错误走同一套分类；没给错误码的按网关错误算。"""
+    code = error.get("code") if isinstance(error, dict) else None
+    try:
+        status = int(code)
+    except (TypeError, ValueError):
+        status = 502
+    return _classify(status if 400 <= status <= 599 else 502, _reason(error))
+
+
 def _reason(error):
     """从网关的错误体里取一句人能看懂的原因，不带请求内容。"""
     if isinstance(error, str):
@@ -433,7 +487,8 @@ def _reason(error):
         except (ValueError, AttributeError):
             pass
     if isinstance(error, dict):
-        error = error.get("message") or error
+        message, kind = error.get("message"), error.get("type")
+        error = f"{message or ''}（{kind}）" if kind else (message or error)
     return str(error)[:300]
 
 
@@ -461,6 +516,7 @@ STATS = """
     SELECT purpose, route, model, count(*) AS calls,
            count(*) FILTER (WHERE status = 'ok') AS ok,
            sum(cost_usd) AS cost_total,
+           count(cost_usd) FILTER (WHERE status = 'ok') AS cost_known,
            avg(cost_usd) FILTER (WHERE status = 'ok') AS cost_avg,
            avg(input_tokens) FILTER (WHERE status = 'ok') AS input_tokens_avg,
            avg(output_tokens) FILTER (WHERE status = 'ok') AS output_tokens_avg,
@@ -479,7 +535,10 @@ STATS = """
 
 
 def stats(*, purpose=None, route=None, since=None, trace_id=None, conn=None):
-    """按用途、路由、实际模型汇总：次数、单次费用、首字延迟和总耗时的中位数与 95 分位。"""
+    """按用途、路由、实际模型汇总：次数、单次费用、首字延迟和总耗时的中位数与 95 分位。
+
+    cost_avg 只在有费用数据的成功调用上平均，cost_known 是这样的调用数（对照 ok 看覆盖面）。
+    """
     values = {"purpose": purpose, "route": route, "since": since, "trace_id": trace_id}
     if conn is not None:
         return conn.execute(STATS, values).fetchall()

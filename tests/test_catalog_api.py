@@ -107,6 +107,8 @@ class CatalogApiTests(unittest.TestCase):
         self.assertEqual((response.status_code, response.content), (200, b"%PDF-1.7 demo"))
         self.assertEqual(response.headers["content-type"], "application/pdf")
         self.assertIn("inline", response.headers["content-disposition"])
+        # 同一个地址在不同回放时点该不该给是会变的，浏览器不许留着复用。
+        self.assertEqual(response.headers["cache-control"], "no-store")
 
         @contextmanager
         def missing(item):
@@ -125,5 +127,7 @@ class CatalogApiTests(unittest.TestCase):
         self.assertEqual(body, {"announcement_id": "demo-1", "count": 2, "pages": [
             {"page": 1, "text": "第一页"}, {"page": 2, "text": "第二页"}]})
         read.assert_called_once()
+        with patch.object(api, "read_pages", return_value=["第一页"]):
+            self.assertEqual(self.client.get("/announcements/demo-1/pages").headers["cache-control"], "no-store")
         with patch.object(api, "read_pages", side_effect=OriginalUnavailable(409, "此公告尚未归档原件")):
             self.assertEqual(self.client.get("/announcements/demo-1/pages").status_code, 409)

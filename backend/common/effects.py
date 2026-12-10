@@ -29,6 +29,8 @@ def record(stage, metric, value, *, unit="", version="", lesson=None, sample_siz
     """
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
         raise TypeError("value 必须是数字")
+    if not Decimal(str(value)).is_finite():
+        raise ValueError("value 不能是 NaN 或无穷大；量不出来就不要登记")
     row = (stage, metric, value, unit, version, lesson, sample_size, note)
     if conn is not None:
         return conn.execute(INSERT, row).fetchone()["id"]
@@ -49,6 +51,9 @@ def read(*, stage=None, lesson=None, history=20, conn=None):
         key = (row["stage"], row["metric"])
         point = {k: row[k] for k in ("id", "value", "unit", "version", "lesson", "sample_size",
                                      "note", "recorded_at")}
+        if isinstance(point["value"], Decimal) and not point["value"].is_finite():
+            # 库里万一有 NaN、无穷大（迁移 0007 之前进来的），当作没有值，不让整个接口失败。
+            point["value"], point["invalid"] = None, True
         if key not in items:
             items[key] = {"stage": row["stage"], "metric": row["metric"], "unit": row["unit"],
                           "latest": point, "history": []}

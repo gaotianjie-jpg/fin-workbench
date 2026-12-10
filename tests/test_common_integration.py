@@ -13,7 +13,7 @@ SHANGHAI = timezone(timedelta(hours=8))
 NEW_TABLES = ("llm_calls", "effect_metrics", "feedback", "prompt_versions", "alerts", "alert_acks")
 
 
-class CommonIntegrationTests(TestCase):
+class IntegrationBase(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.url = os.getenv("WORKBENCH_TEST_DATABASE_URL")
@@ -44,6 +44,8 @@ class CommonIntegrationTests(TestCase):
     def one(self, statement, values=None):
         return self.conn.execute(statement, values).fetchone()
 
+
+class CommonIntegrationTests(IntegrationBase):
     def test_session_variables_reach_sql_and_end_with_the_transaction(self):
         state = "SELECT app_role() AS role, app_as_of() AS as_of, app_is_replay() AS replay, now() AS now"
         row = self.one(state)
@@ -164,6 +166,16 @@ class CommonIntegrationTests(TestCase):
         self.assertEqual((row["calls"], row["ok"], row["cost_total"], row["cost_avg"]),
                          (3, 2, Decimal("0.004"), Decimal("0.002")))
         self.assertEqual((row["ttft_ms_p50"], row["total_ms_p50"]), (400, 2000))
+        # 审查第 11 条：没有费用数据的成功调用不拉低均值，覆盖面单独给。
+        self.conn.execute(llm.INSERT, {**base, "cost_usd": None, "ttft_ms": 400, "total_ms": 2000, "status": "ok"})
+        (row,) = llm.stats(purpose=purpose, conn=self.conn)
+        self.assertEqual((row["ok"], row["cost_known"], row["cost_avg"]), (3, 2, Decimal("0.002")))
+        # 审查第 6 条：流没传完是一种单独的状态。
+        self.conn.execute(llm.INSERT, {**base, "cost_usd": Decimal("0.11"), "ttft_ms": 5, "total_ms": 9,
+                                       "status": "incomplete"})
+        for bad in ("NaN", "Infinity"):
+            self.denied(f"INSERT INTO llm_calls (purpose, route, total_ms, status, cost_usd) "
+                        f"VALUES ('{purpose}', 'r', 1, 'ok', '{bad}')", self.psycopg.errors.CheckViolation)
         self.denied(f"INSERT INTO llm_calls (purpose, route, total_ms, status) VALUES ('{purpose}', 'r', 1, 'weird')",
                     self.psycopg.errors.CheckViolation)
 
@@ -210,3 +222,143 @@ class CommonIntegrationTests(TestCase):
         self.assertTrue(fresh["created"])
         self.assertEqual(self.one("SELECT title FROM alerts WHERE id = %s", (first["id"],))["title"],
                          "今日花费到 80%")
+
+
+class ReviewIntegrationTests(IntegrationBase):
+    """GPT 审查之后补的数据库层回归（迁移 0007）。"""
+
+    def shared(self):
+        """让接口用测试这条连接、这个事务：写入随回滚消失。"""
+        conn = self.conn
+
+        class Shared:
+            def __enter__(self):
+                return conn
+
+            def __exit__(self, *exc):
+                return False
+
+        return patch.object(db, "connect", lambda *args, **kwargs: Shared())
+
+    def announce(self, available):
+        announcement_id = f"{self.tag}-a"
+        self.conn.execute("""
+            INSERT INTO raw_announcements (
+                announcement_id, security_code, security_name, exchange, title, topic,
+                official_url, announced_at, announcement_time_ms, available_at
+            ) VALUES (%s, '000000.SZ', '示例科技', 'SZ', '关于回购股份方案的公告', 'share_buyback',
+                      'https://example.invalid/test', %s, %s, %s)
+        """, (announcement_id, available, int(available.timestamp()) * 1000, available))
+        return announcement_id
+
+    def test_replay_hides_an_announcement_from_every_endpoint_that_serves_its_content(self):
+        import io
+        from contextlib import ExitStack, contextmanager
+
+        from fastapi.testclient import TestClient
+
+        from backend import main
+        from backend.buyback import FIELDS
+        from backend.catalog import api as catalog_api
+        from backend.common.prompts import Prompt
+        from backend.extraction import service
+
+        available = datetime(2025, 3, 4, 15, tzinfo=SHANGHAI)
+        announcement_id = self.announce(available)
+        fields = dict.fromkeys(FIELDS)
+        fields["amount_upper"] = {"page": 1, "value": "1万元", "quote": "回购不超过1万元"}
+
+        @contextmanager
+        def original(item):
+            yield io.BytesIO(b"%PDF-1.7 demo")
+
+        answer = lambda messages, **options: llm.LLMResult(
+            text="", route=options["route"], purpose=options["purpose"], trace_id=options["trace_id"],
+            data=fields, model="示例模型", total_ms=1)
+        requests = (("GET", ""), ("GET", "/pdf"), ("GET", "/pages"), ("POST", "/extract"))
+        with ExitStack() as stack:
+            stack.enter_context(self.shared())
+            stack.enter_context(patch.object(catalog_api, "open_original", original))
+            stack.enter_context(patch.object(catalog_api, "read_pages", return_value=["回购不超过1万元。"]))
+            stack.enter_context(patch.object(service, "read_pages", return_value=["回购不超过1万元。"]))
+            stack.enter_context(patch.object(service, "require_pdf_volume"))
+            stack.enter_context(patch.object(
+                service.prompts, "get", return_value=Prompt("buyback_extract", "t", "提示词", "db")))
+            gateway = stack.enter_context(patch.object(service.llm, "chat", side_effect=answer))
+            client = TestClient(main.app)
+            before = {"X-Workbench-As-Of": "2025-03-04T14:59:59+08:00"}
+            for method, suffix in requests:
+                with self.subTest(suffix=suffix, when="回放时点之前"):
+                    response = client.request(method, f"/announcements/{announcement_id}{suffix}?prompt_version=t",
+                                              headers=before)
+                    self.assertEqual(response.status_code, 404)
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+            gateway.assert_not_called()
+            listed = client.get(f"/announcements?q={self.tag}&security_code=000000", headers=before).json()["items"]
+            self.assertNotIn(announcement_id, [item["announcement_id"] for item in listed])
+            for headers in ({"X-Workbench-As-Of": "2025-03-04"}, {}):
+                for method, suffix in requests:
+                    with self.subTest(suffix=suffix, headers=headers):
+                        response = client.request(
+                            method, f"/announcements/{announcement_id}{suffix}?prompt_version=t", headers=headers)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.headers["cache-control"], "no-store")
+            # 第一次已入库；再抽出不一样的值时，库里的和这次的分开给（审查第 4 条）。
+            fields["stage"] = {"page": 1, "value": "回购", "quote": "回购不超过1万元"}
+            body = client.post(f"/announcements/{announcement_id}/extract?prompt_version=t").json()
+            self.assertEqual((body["inserted"], body["fields"]["stage"], body["fields"]["amount_upper"]),
+                             (False, "回购", "10000"))
+            self.assertEqual((body["stored"]["fields"]["stage"], body["stored"]["fields"]["amount_upper"]),
+                             (None, "10000"))
+            self.assertEqual(body["stored"]["differs"], ["stage"])
+            self.assertEqual(body["stored"]["evidence"]["amount_upper"]["quote"], "回购不超过1万元")
+        self.as_role("ro_analyst")
+        self.denied("SELECT * FROM fn_buyback_event_stored('x', 'y', 'z')")
+
+    def test_alert_dedup_is_enforced_by_the_database_even_for_raw_and_concurrent_inserts(self):
+        key = f"k-{self.tag}"
+        insert = "INSERT INTO alerts (level, source, title, dedup_key) VALUES ('info', 't', %s, %s) RETURNING id"
+        first = self.one(insert, ("一", key))
+        self.assertIsNotNone(first)
+        self.assertIsNone(self.one(insert, ("二", key)))
+        self.assertIsNotNone(self.one(insert, ("没有去重键的不管", None)))
+        self.assertIsNotNone(self.one(insert, ("没有去重键的不管", None)))
+        # 另一条连接同时发同一个 key：必须排队等这边的事务结束，插不出第二条。
+        other = self.psycopg.connect(self.url)
+        self.addCleanup(other.close)
+        other.execute("SET LOCAL ROLE fw_app")
+        other.execute("SET LOCAL lock_timeout = '300ms'")
+        other.execute(insert, ("别的 key 不受影响", key + "-other"))
+        with self.assertRaises(self.psycopg.errors.LockNotAvailable):
+            other.execute(insert, ("三", key))
+        other.rollback()
+        alerts.ack(first["id"], conn=self.conn)
+        self.assertIsNotNone(self.one(insert, ("确认之后可以再发", key)))
+        self.assertEqual(self.one("SELECT count(*) AS n FROM alerts WHERE dedup_key = %s", (key,))["n"], 2)
+
+    def test_polling_reads_from_the_cursor_upwards_without_gaps(self):
+        ids = [alerts.fire("info", "t", f"{self.tag}-{n}", conn=self.conn)["id"] for n in range(5)]
+        seen, cursor = [], ids[0] - 1
+        while page := alerts.read(active=True, after_id=cursor, limit=2, oldest_first=True, conn=self.conn):
+            mine = [row["id"] for row in page]
+            self.assertEqual(mine, sorted(mine))
+            seen += mine
+            cursor = mine[-1]
+        self.assertEqual([number for number in seen if number in ids], ids)
+        newest = alerts.read(active=True, limit=2, conn=self.conn)
+        self.assertEqual([row["id"] for row in newest], sorted((row["id"] for row in newest), reverse=True))
+
+    def test_non_finite_numbers_cannot_enter_append_only_tables(self):
+        for bad in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(bad=bad):
+                self.denied(f"INSERT INTO effect_metrics (stage, metric, value) VALUES ('extract', 'x', '{bad}')",
+                            self.psycopg.errors.CheckViolation)
+        announcement_id = self.announce(datetime(2025, 3, 4, 15, tzinfo=SHANGHAI))
+        for column in ("amount_lower", "amount_upper", "price_cap", "repurchased_amount"):
+            for bad in ("NaN", "Infinity"):
+                with self.subTest(column=column, bad=bad):
+                    self.denied(f"""
+                        INSERT INTO pit_buyback_events (announcement_id, security_code, prompt_version, model,
+                                                        evidence, {column})
+                        VALUES ('{announcement_id}', '000000.SZ', 'v1', '示例', '{{}}', '{bad}')
+                    """, self.psycopg.errors.CheckViolation)

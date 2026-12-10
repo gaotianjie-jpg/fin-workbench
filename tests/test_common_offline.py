@@ -186,7 +186,7 @@ class CommonApiTests(unittest.TestCase):
         ack.assert_called_once_with(9, role="research", note=None)
         with patch.object(api.alerts, "read", return_value=[]) as read:
             self.client.get("/alerts?active=1&after_id=3")
-        read.assert_called_once_with(active=True, after_id=3, limit=50)
+        read.assert_called_once_with(active=True, after_id=3, limit=50, oldest_first=True)
 
 
 class PromptTests(unittest.TestCase):
@@ -268,7 +268,8 @@ class NotifierTests(unittest.TestCase):
         last = self.notifier.poll("http://b", 0, send=sent.append, read=read)
         self.assertEqual(([item["id"] for item in sent], last), ([4, 5], 5))
         self.assertEqual(self.notifier.poll("http://b", last, send=sent.append, read=read), 5)
-        self.assertEqual((len(sent), asked), (2, [("http://b", 0), ("http://b", 5)]))
+        # 每轮都取到空为止：第一轮问两次（0、5），第二轮问一次（5）。
+        self.assertEqual((len(sent), asked), (2, [("http://b", 0), ("http://b", 5), ("http://b", 5)]))
 
     def test_notification_text_is_passed_as_arguments_not_script(self):
         alert = {"id": 1, "level": "warning", "source": "dev", "title": '带"引号"的标题', "detail": "详情"}
@@ -279,3 +280,171 @@ class NotifierTests(unittest.TestCase):
         script = " ".join(command[:-3])
         self.assertNotIn("引号", script)
         self.assertEqual(command[-3:], ["工作台告警 · 警告", "详情", '带"引号"的标题（dev）'])
+
+
+class ReviewPromptTests(unittest.TestCase):
+    """审查第 9 条：第 2 课的 v1 还没写时，不管文件在不在，都报同一句话。"""
+
+    def lookup(self, prepare):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            prepare(root)
+            with patch.dict(os.environ, {"PROMPTS_DIR": str(root / "prompts")}), \
+                    patch.object(prompts, "_run", return_value=None):
+                try:
+                    return prompts.get("buyback_extract", "v1").body
+                except prompts.PromptUnavailable as error:
+                    return error.status_code, error.detail
+
+    def test_missing_empty_and_placeholder_files_all_ask_for_lesson_two(self):
+        def write(text):
+            def prepare(root):
+                (root / "prompts" / "buyback_extract").mkdir(parents=True)
+                (root / "prompts" / "buyback_extract" / "v1.md").write_text(text, encoding="utf-8")
+            return prepare
+
+        cases = {
+            "提示词目录不存在": lambda root: None,
+            "目录在、文件不在": lambda root: (root / "prompts" / "buyback_extract").mkdir(parents=True),
+            "空文件": write(""), "只有空白": write("  \n"), "占位": write("【占位】第 2 课写"),
+        }
+        for label, prepare in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.lookup(prepare), (409, "请先完成第 2 课的回购抽取提示词"))
+        self.assertEqual(self.lookup(write("学员写的正文")), "学员写的正文")
+
+    def test_other_names_and_versions_still_say_not_found(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"PROMPTS_DIR": folder}), \
+                patch.object(prompts, "_run", return_value=None):
+            for name, version in (("buyback_extract", "v9"), ("kb_qa", "v1")):
+                with self.subTest(name=name, version=version), self.assertRaises(prompts.PromptUnavailable) as caught:
+                    prompts.get(name, version)
+                self.assertEqual(caught.exception.status_code, 404)
+
+
+class ReviewAlertTests(unittest.TestCase):
+    """审查第 10 条：轮询从游标之后按编号从小到大取，一条都不跳。"""
+
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "notifier.py"
+        spec = importlib.util.spec_from_file_location("fw_notifier_review", path)
+        self.notifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.notifier)
+
+    def test_backlog_larger_than_one_page_is_delivered_completely_and_in_order(self):
+        backlog = [{"id": number, "level": "info", "source": "t", "title": str(number), "detail": None}
+                   for number in range(1, 122)]
+
+        def read(backend, after_id):  # 后端的约定：游标之后、从小到大、每次最多 50 条
+            return [item for item in backlog if item["id"] > after_id][:50]
+
+        sent = []
+        last = self.notifier.poll("http://b", 0, send=sent.append, read=read)
+        self.assertEqual(([item["id"] for item in sent], last), (list(range(1, 122)), 121))
+        self.assertEqual(self.notifier.poll("http://b", last, send=sent.append, read=read), 121)
+        self.assertEqual(len(sent), 121)
+
+    def test_notifier_asks_for_alerts_after_its_cursor(self):
+        with patch.object(self.notifier, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{"items": []}'
+            self.notifier.fetch("http://b/", 7)
+        self.assertEqual(urlopen.call_args.args[0], "http://b/alerts?active=1&after_id=7&limit=50")
+
+    def test_polling_api_reads_oldest_first_and_plain_listing_stays_newest_first(self):
+        client = TestClient(main.app)
+        with patch.object(api.alerts, "read", return_value=[]) as read:
+            client.get("/alerts?active=1&after_id=0")
+            client.get("/alerts?active=1&after_id=7&limit=50")
+            client.get("/alerts?active=1&limit=20")
+        self.assertEqual([call.kwargs for call in read.call_args_list], [
+            {"active": True, "after_id": 0, "limit": 50, "oldest_first": True},
+            {"active": True, "after_id": 7, "limit": 50, "oldest_first": True},
+            {"active": True, "after_id": 0, "limit": 20, "oldest_first": False},
+        ])
+
+
+class ReviewEffectTests(unittest.TestCase):
+    """审查第 11 条：脏值进不去；万一库里有，读的时候也不炸。"""
+
+    def test_non_finite_values_are_refused_before_the_insert(self):
+        conn = MagicMock()
+        for bad in (float("nan"), float("inf"), float("-inf"), Decimal("NaN"), Decimal("Infinity"), Decimal("sNaN")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                effects.record("extract", "通过率", bad, conn=conn)
+        conn.execute.assert_not_called()
+
+    def test_reading_a_bad_row_does_not_take_the_endpoint_down(self):
+        row = {"id": 1, "stage": "extract", "metric": "坏指标", "unit": "%", "version": "", "lesson": None,
+               "sample_size": None, "note": None, "recorded_at": datetime(2026, 12, 10, tzinfo=UTC)}
+        rows = [{**row, "id": 3, "value": Decimal("NaN")}, {**row, "id": 2, "value": Decimal("Infinity")},
+                {**row, "id": 1, "value": Decimal("91.7")}]
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = rows
+        with patch.object(api.effects.db, "connect") as connect:
+            connect.return_value.__enter__.return_value = conn
+            response = TestClient(main.app).get("/effects")
+        self.assertEqual(response.status_code, 200)
+        (item,) = response.json()["items"]
+        self.assertEqual((item["latest"]["value"], item["latest"]["invalid"]), (None, True))
+        self.assertEqual([point["value"] for point in item["history"]], [None, None, 91.7])
+        self.assertNotIn("invalid", item["history"][2])
+
+    def test_model_call_listings_survive_bad_numbers_too(self):
+        bad = [{"id": 1, "purpose": "qa", "cost_usd": Decimal("NaN"), "cost_avg": Decimal("Infinity"), "total_ms": 5}]
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = [dict(bad[0])]
+        client = TestClient(main.app)
+        with patch.object(api.db, "connect") as connect:
+            connect.return_value.__enter__.return_value = conn
+            calls = client.get("/llm/calls")
+        with patch.object(api.llm, "stats", return_value=[dict(bad[0])]):
+            stats = client.get("/llm/stats")
+        for response in (calls, stats):
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((response.json()["items"][0]["cost_usd"], response.json()["items"][0]["total_ms"]), (None, 5))
+
+    def test_sample_cost_average_only_counts_calls_with_a_known_cost(self):
+        from types import SimpleNamespace
+
+        from backend.extraction.__main__ import summarize
+
+        def run(cost, tokens, verified=True):
+            return SimpleNamespace(verified=verified, raw_verified=verified, cost_usd=cost, total_ms=1000,
+                                   input_tokens=tokens, output_tokens=tokens, evidence={"stage": {"verified": verified}})
+
+        summary = summarize([run(Decimal("0.002"), 100), run(None, None), run(Decimal("0.004"), 300, False)])
+        self.assertEqual((summary["done"], summary["passed"], summary["cost_known"]), (3, 2, 2))
+        self.assertAlmostEqual(summary["cost_avg"], 0.003)
+        self.assertEqual((summary["input_avg"], summary["tokens_known"]), (200, 2))
+        blank = summarize([run(None, None)])
+        self.assertEqual((blank["cost_avg"], blank["cost_known"], blank["input_avg"]), (None, 0, None))
+
+
+class ReviewMigrationTests(unittest.TestCase):
+    """审查第 13 条：合进主分支的迁移永远只有一个头。"""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def test_repository_has_exactly_one_migration_head(self):
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config(str(self.ROOT / "alembic.ini"))
+        heads = ScriptDirectory.from_config(config).get_heads()
+        self.assertEqual(len(heads), 1, f"迁移有多个头 {heads}：把 down_revision 接成一条链")
+
+    def test_dev_database_script_does_not_paper_over_multiple_heads(self):
+        script = (self.ROOT / "scripts" / "dev_db.sh").read_text(encoding="utf-8")
+        self.assertNotIn("upgrade heads", script)
+        self.assertIn("迁移有多个头", script)
+
+
+class ReviewCacheTests(unittest.TestCase):
+    """审查第 3 条：内容随岗位或回放时点变的响应一律不许缓存。"""
+
+    def test_every_backend_response_says_no_store(self):
+        client = TestClient(main.app)
+        with patch.object(api.alerts, "read", return_value=[]), patch.object(api.effects, "read", return_value=[]):
+            for path in ("/health", "/alerts", "/effects", "/does-not-exist"):
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).headers["cache-control"], "no-store")

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { parsePage } from "../../lib/pdfpage";
 import { findQuote, visualWidth } from "../../lib/textmatch";
 
 // 原件阅读器：给公告编号就显示 PDF，能翻页、缩放；给 target={{ page, quote }} 就翻到那一页，
@@ -16,6 +17,8 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
   const [doc, setDoc] = useState(null);
   const [state, setState] = useState({ status: "loading", message: "" });
   const [page, setPage] = useState(1);
+  const [pageText, setPageText] = useState("1");  // 页码框里正在输的字；合法了才真的翻页
+  const [renderError, setRenderError] = useState("");
   const [zoom, setZoom] = useState(1);
   const [boxes, setBoxes] = useState([]);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -26,6 +29,8 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
     let cancelled = false;
     let opened = null;
     setDoc(null);
+    setPage(1);
+    setRenderError("");
     setState({ status: "loading", message: "" });
     (async () => {
       const response = await fetch(`/api/announcements/${encodeURIComponent(announcementId)}/pdf`);
@@ -53,12 +58,15 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
   }, [doc, target]);
 
   const quote = target?.page === page ? target.quote : null;
+  useEffect(() => { setPageText(String(page)); }, [page]);
 
   // 画当前页，再算原句的黄框。
   useEffect(() => {
     if (!doc) return undefined;
     let cancelled = false;
     let task = null;
+    // 上一页画失败留下的报错，换页重画前先清掉，否则改回合法页码也恢复不了。
+    setRenderError("");
     (async () => {
       const current = await doc.getPage(page);
       if (cancelled) return;
@@ -105,7 +113,11 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
       const first = merged[0];
       if (first && frame.current) frame.current.scrollTo({ top: Math.max(0, first.top - 120), behavior: "smooth" });
     })().catch(failure => {
-      if (!cancelled && failure?.name !== "RenderingCancelledException") setState({ status: "error", message: "这一页画不出来：" + failure.message });
+      if (!cancelled && failure?.name !== "RenderingCancelledException") {
+        setBoxes([]);
+        setMissing(false);
+        setRenderError("这一页画不出来：" + (failure?.message || "未知原因") + "。可以翻到别的页再回来。");
+      }
     });
     return () => { cancelled = true; task?.cancel(); };
   }, [doc, page, zoom, quote]);
@@ -119,8 +131,15 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
   return <div className="pdf-panel">
     <div className="pdf-bar">
       <button type="button" className="button small" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-      <span className="pdf-page">第 <input type="number" min={1} max={pages || 1} value={page} aria-label="页码"
-        onChange={event => { const next = Number(event.target.value); if (next >= 1 && next <= pages) setPage(next); }} /> / {pages || "…"} 页</span>
+      <span className="pdf-page">第 <input type="text" inputMode="numeric" value={pageText} aria-label="页码"
+        aria-invalid={parsePage(pageText, pages) == null}
+        onChange={event => {
+          // 只有 1 到总页数之间的整数才翻页；输到一半或输错了，停在当前页不动。
+          setPageText(event.target.value);
+          const next = parsePage(event.target.value, pages);
+          if (next != null) setPage(next);
+        }}
+        onBlur={() => setPageText(String(page))} /> / {pages || "…"} 页</span>
       <button type="button" className="button small" disabled={!pages || page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
       <span className="pdf-gap" />
       <button type="button" className="button small" disabled={zoom === ZOOMS[0]} onClick={() => step(-1)} aria-label="缩小">－</button>
@@ -132,8 +151,9 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
     <div className="pdf-frame" ref={frame} style={{ height }}>
       {state.status === "loading" && <div className="loading" role="status"><span className="spinner" aria-hidden="true" />正在打开原件…</div>}
       {state.status === "error" && <div className="error-note" role="alert">{state.message}</div>}
+      {state.status === "ready" && renderError && <div className="error-note" role="alert">{renderError}</div>}
       <div className="pdf-sheet" style={{ width: size.width || undefined, height: size.height || undefined,
-        display: state.status === "ready" ? "block" : "none" }}>
+        display: state.status === "ready" && !renderError ? "block" : "none" }}>
         <canvas ref={canvas} style={{ width: size.width, height: size.height }} />
         {boxes.map((box, index) => <span key={index} className="pdf-mark" style={box} />)}
       </div>

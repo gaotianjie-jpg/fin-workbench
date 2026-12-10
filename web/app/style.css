@@ -140,3 +140,4 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
   .shell { grid-template-columns: minmax(0, 1fr) auto; align-content: start }
   nav[aria-label="工作台页面"] { grid-column: 1 / -1; flex-direction: row; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; padding: .5rem }
 }
+.pdf-bar input[aria-invalid="true"] { border-color: var(--bad); background: var(--bad-soft) }

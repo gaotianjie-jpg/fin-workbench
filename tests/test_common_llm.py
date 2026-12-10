@@ -31,7 +31,7 @@ def delta(**fields):
     return {"choices": [{"index": 0, "delta": fields, "finish_reason": None}]}
 
 
-class LLMTests(unittest.TestCase):
+class LLMBase(unittest.TestCase):
     def setUp(self):
         self.rows, self.requests = [], []
         self.reply = lambda request: httpx.Response(200, headers=HEADERS, json=completion("你好"))
@@ -47,9 +47,12 @@ class LLMTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
+
     def body(self):
         return json.loads(self.requests[-1].content)
 
+
+class LLMTests(LLMBase):
     def test_plain_call_records_tokens_cost_and_actual_model(self):
         trace = "a" * 32
         result = llm.chat([{"role": "user", "content": "问"}], route="demo", purpose="qa",
@@ -179,7 +182,9 @@ class LLMTests(unittest.TestCase):
                           stream=True, tools=tools)
         self.assertEqual(result.tool_calls, [{"id": "t1", "type": "function", "function": {
             "name": "查行情", "arguments": '{"代码":"000000"}'}}])
-        self.assertIsNotNone(result.ttft_ms)
+        # 纯工具调用没有回答正文，首字延迟记空。
+        self.assertIsNone(result.ttft_ms)
+        self.assertIsNone(self.rows[-1]["ttft_ms"])
         self.assertEqual(self.body()["tools"], tools)
 
     def test_abandoned_stream_and_midstream_error_are_recorded(self):
@@ -222,6 +227,162 @@ class LLMTests(unittest.TestCase):
         events = [json.loads(line[5:]) for line in TestClient(app).post("/ask").text.splitlines()
                   if line.startswith("data:")]
         self.assertEqual(events, [{"type": "error", "detail": "模型网关限流或预算已用尽", "status": 429}])
+
+
+ASK = [{"role": "user", "content": "问"}]
+
+
+class ReviewRegressionTests(LLMBase):
+    """审查第 6、7、8 条：流有没有正常结束、失败怎么记、模型和延迟记得对不对。"""
+
+    def stream_reply(self, *chunks, done=True, headers=HEADERS):
+        body = "".join(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks)
+        body += "data: [DONE]\n\n" if done else ""
+        self.reply = lambda request: httpx.Response(200, headers=headers, content=body.encode())
+
+    def test_stream_that_stops_without_an_end_marker_is_incomplete_not_ok(self):
+        usage = {"prompt_tokens": 5, "completion_tokens": 6, "cost": 0.11}
+        self.stream_reply(delta(content="半句"), {"choices": [], "usage": usage}, done=False)
+        with self.assertRaises(llm.LLMIncomplete) as caught:
+            llm.chat(ASK, route="demo", purpose="qa", stream=True)
+        self.assertIsInstance(caught.exception, llm.LLMError)
+        self.assertEqual(caught.exception.status_code, 502)
+        (row,) = self.rows
+        self.assertEqual((row["status"], row["output_tokens"], row["cost_usd"]), ("incomplete", 6, Decimal("0.11")))
+        # 逐段读的调用方同样会在最后收到异常，而不是悄悄结束。
+        running = llm.chat_stream(ASK, route="demo", purpose="qa")
+        pieces = []
+        with self.assertRaises(llm.LLMIncomplete):
+            pieces.extend(running)
+        self.assertEqual((pieces, running.result), (["半句"], None))
+
+    def test_either_end_marker_counts_as_a_normal_finish(self):
+        finish = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        for chunks, done in (((delta(content="好"), finish), False), ((delta(content="好"),), True)):
+            with self.subTest(done=done):
+                self.stream_reply(*chunks, done=done)
+                self.assertEqual(llm.chat(ASK, route="demo", purpose="qa", stream=True).text, "好")
+                self.assertEqual(self.rows[-1]["status"], "ok")
+
+    def test_every_exit_path_books_the_usage_and_cost_already_received(self):
+        usage = {"prompt_tokens": 5, "completion_tokens": 6, "cost": 0.11}
+        with_usage = {**delta(content="一"), "usage": usage}
+        self.stream_reply(with_usage, delta(content="二"))
+        events = llm.chat_stream(ASK, route="demo", purpose="qa").events()
+        next(events)
+        events.close()
+        self.assertEqual([self.rows[-1][key] for key in ("status", "output_tokens", "cost_usd")],
+                         ["aborted", 6, Decimal("0.11")])
+        self.stream_reply(with_usage, {"error": {"message": "上游断了"}})
+        with self.assertRaises(llm.LLMGatewayError):
+            list(llm.chat_stream(ASK, route="demo", purpose="qa"))
+        self.assertEqual([self.rows[-1][key] for key in ("status", "output_tokens", "cost_usd")],
+                         ["gateway_error", 6, Decimal("0.11")])
+        self.stream_reply(with_usage, "不是对象")
+        with self.assertRaises(llm.LLMBadResponse):
+            list(llm.chat_stream(ASK, route="demo", purpose="qa"))
+        self.assertEqual(self.rows[-1]["cost_usd"], Decimal("0.11"))
+        # 用量里没有费用时退回响应头里的费用。
+        self.stream_reply(delta(content="一"), delta(content="二"), headers={**HEADERS, "x-litellm-response-cost": "0.02"})
+        events = llm.chat_stream(ASK, route="demo", purpose="qa").events()
+        next(events)
+        events.close()
+        self.assertEqual(self.rows[-1]["cost_usd"], Decimal("0.02"))
+        self.assertEqual(len(self.rows), 4)
+
+    def test_malformed_usage_is_one_bad_response_row_never_a_bare_exception(self):
+        shapes = (
+            {"prompt_tokens": 31, "completion_tokens": 23, "completion_tokens_details": "oops"},
+            {"prompt_tokens": 31, "completion_tokens": 23, "completion_tokens_details": [1]},
+            ["不是对象"], "23", 23,
+        )
+        for usage in shapes:
+            with self.subTest(usage=usage, mode="非流式"):
+                before = len(self.rows)
+                envelope = completion("好")
+                envelope["usage"] = usage
+                self.reply = lambda request, envelope=envelope: httpx.Response(200, headers=HEADERS, json=envelope)
+                with self.assertRaises(llm.LLMBadResponse):
+                    llm.chat(ASK, route="demo", purpose="qa")
+                self.assertEqual([row["status"] for row in self.rows[before:]], ["bad_response"])
+                self.assertEqual(self.rows[-1]["cost_usd"], Decimal("0.00001546"))
+            with self.subTest(usage=usage, mode="流式"):
+                before = len(self.rows)
+                self.stream_reply(delta(content="好"), {"choices": [], "usage": usage})
+                with self.assertRaises(llm.LLMBadResponse):
+                    llm.chat(ASK, route="demo", purpose="qa", stream=True)
+                self.assertEqual([row["status"] for row in self.rows[before:]], ["bad_response"])
+        row = self.rows[0]
+        self.assertEqual((row["input_tokens"], row["output_tokens"], row["reasoning_tokens"]), (31, 23, None))
+
+    def test_in_stream_errors_are_classified_like_http_status_codes(self):
+        cases = (
+            ({"message": "Rate limit reached", "code": "429"}, llm.LLMRateLimited),
+            ({"message": "慢一点", "code": 429}, llm.LLMRateLimited),
+            ({"message": "Budget has been exceeded", "type": "budget_exceeded", "code": "400"}, llm.LLMRateLimited),
+            ({"message": "Invalid API key", "code": "401"}, llm.LLMNotConfigured),
+            ({"message": "上游超时", "code": 504}, llm.LLMTimeout),
+            ({"message": "炸了", "code": "500"}, llm.LLMGatewayError),
+            ({"message": "没给错误码"}, llm.LLMGatewayError),
+            ("只有一句话", llm.LLMGatewayError),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.stream_reply(delta(content="一"), {"error": error})
+                with self.assertRaises(expected):
+                    llm.chat(ASK, route="demo", purpose="qa", stream=True)
+                self.assertEqual(self.rows[-1]["status"], expected.status)
+        self.assertEqual(len(self.rows), len(cases))
+
+    def test_actual_model_falls_back_to_what_the_response_body_says(self):
+        bare = {key: value for key, value in HEADERS.items() if key != "x-litellm-model-name"}
+        self.stream_reply({**delta(content="好"), "model": "厂商/真实模型"}, headers=bare)
+        result = llm.chat(ASK, route="demo", purpose="qa", stream=True)
+        self.assertEqual((result.model, self.rows[-1]["model"]), ("厂商/真实模型", "厂商/真实模型"))
+        self.stream_reply({**delta(content="好"), "model": "厂商/真实模型"})
+        self.assertEqual(llm.chat(ASK, route="demo", purpose="qa", stream=True).model, "dashscope/demo-plus")
+        self.stream_reply(delta(content="好"), headers=bare)
+        self.assertIsNone(llm.chat(ASK, route="demo", purpose="qa", stream=True).model)
+        self.reply = lambda request: httpx.Response(200, headers=bare, json=completion("好"))
+        self.assertEqual(llm.chat(ASK, route="demo", purpose="qa").model, "demo")
+
+    def test_extra_cannot_change_what_the_ledger_says_was_sent(self):
+        for extra in ({"model": "别的模型"}, {"enable_thinking": True}, {"stream": True},
+                      {"stream_options": {}}, {"messages": []}, {"top_p": 0.5, "model": "别的模型"}):
+            for caller in (llm.chat, llm.chat_stream):
+                with self.subTest(extra=extra, caller=caller.__name__), self.assertRaises(ValueError):
+                    caller(ASK, route="demo", purpose="qa", extra=extra)
+        self.assertEqual((self.requests, self.rows), ([], []))
+        llm.chat(ASK, route="demo", purpose="qa", extra={"top_p": 0.5})
+        self.assertEqual((self.body()["top_p"], self.body()["model"], self.body()["enable_thinking"]), (0.5, "demo", False))
+
+    def test_reasoning_tokens_are_unknown_when_the_gateway_only_sends_the_thoughts(self):
+        usage = {"prompt_tokens": 19, "completion_tokens": 75}
+        self.reply = lambda request: httpx.Response(
+            200, headers=HEADERS, json=completion("2", usage, reasoning_content="先想一想"))
+        result = llm.chat(ASK, route="demo", purpose="qa", thinking=True)
+        self.assertEqual((result.output_tokens, result.reasoning_tokens, self.rows[-1]["reasoning_tokens"]), (75, None, None))
+        self.stream_reply(delta(reasoning_content="想"), delta(content="答"), {"choices": [], "usage": usage})
+        result = llm.chat(ASK, route="demo", purpose="qa", thinking=True, stream=True)
+        self.assertEqual((result.reasoning_tokens, self.rows[-1]["reasoning_tokens"]), (None, None))
+        # 没有思考正文、也没有明细：就是没思考，记 0。
+        self.reply = lambda request: httpx.Response(200, headers=HEADERS, json=completion("2", usage))
+        self.assertEqual(llm.chat(ASK, route="demo", purpose="qa").reasoning_tokens, 0)
+
+    def test_latency_clock_starts_when_the_request_is_sent_not_when_the_stream_is_created(self):
+        import time
+
+        self.stream_reply(delta(reasoning_content="想"), delta(content="答"),
+                          {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 2}})
+        running = llm.chat_stream(ASK, route="demo", purpose="qa")
+        time.sleep(0.25)
+        self.assertEqual("".join(running), "答")
+        self.assertLess(running.result.ttft_ms, 150)
+        self.assertLess(running.result.total_ms, 200)
+        self.assertEqual(self.rows[-1]["ttft_ms"], running.result.ttft_ms)
+        # 只有思考、没有回答正文：没有首字。
+        self.stream_reply(delta(reasoning_content="想"), {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 2}})
+        self.assertIsNone(llm.chat(ASK, route="demo", purpose="qa", stream=True).ttft_ms)
 
 
 class RecordTests(unittest.TestCase):

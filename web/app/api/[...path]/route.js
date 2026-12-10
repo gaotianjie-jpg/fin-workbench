@@ -1,10 +1,10 @@
 // 浏览器里调后端一律走 /api/...：原样转给后端，自动带上岗位、回放时点和追踪编号。
 // 响应体不落地、边到边转，所以后端的流式输出（SSE）和大文件都能直接穿过去。
+import { responseHeaders } from "../../../lib/proxy";
 import { backend, backendHeaders } from "../../../lib/server";
 
 export const dynamic = "force-dynamic";
 const PASS_REQUEST = ["content-type", "accept"];
-const PASS_RESPONSE = ["content-type", "content-disposition", "content-length", "cache-control", "x-request-id"];
 
 async function forward(request, { params }) {
   const { path } = await params;
@@ -25,12 +25,7 @@ async function forward(request, { params }) {
   } catch {
     return Response.json({ detail: "后端暂不可用" }, { status: 502 });
   }
-  const out = new Headers({ "X-Accel-Buffering": "no" });
-  for (const name of PASS_RESPONSE) {
-    const value = upstream.headers.get(name);
-    if (value) out.set(name, value);
-  }
-  return new Response(upstream.body, { status: upstream.status, headers: out });
+  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders(upstream.headers) });
 }
 
 export { forward as GET, forward as POST, forward as PUT, forward as DELETE, forward as PATCH };

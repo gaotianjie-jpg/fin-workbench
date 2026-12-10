@@ -1,4 +1,5 @@
 // 浏览器里调后端的小帮手：一律走 /api 转发，出错时抛出后端给的中文原因。
+import { readEventStream } from "./sse";
 
 export async function api(path, { method = "GET", body, signal } = {}) {
   const response = await fetch("/api" + path, {
@@ -21,6 +22,7 @@ async function failure(response) {
 // 读后端的流式输出（text/event-stream）。每来一个事件调一次 onEvent(对象)。
 // 后端用 backend.common.llm.sse() 发出的事件有三种：
 //   {type:"reasoning", text}、{type:"text", text}、{type:"done", usage, trace_id}，出错是 {type:"error", detail}。
+// 正常收尾时返回收尾的那个事件（done 或 error）；流没传完就断了会抛错，错误上有 incomplete: true。
 export async function streamApi(path, { body, signal, onEvent }) {
   const response = await fetch("/api" + path, {
     method: "POST",
@@ -29,21 +31,7 @@ export async function streamApi(path, { body, signal, onEvent }) {
     body: JSON.stringify(body ?? {}),
   });
   if (!response.ok) throw await failure(response);
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    let end;
-    while ((end = buffer.indexOf("\n\n")) !== -1) {
-      const block = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      for (const line of block.split("\n")) {
-        if (line.startsWith("data:")) onEvent(JSON.parse(line.slice(5)));
-      }
-    }
-  }
+  return readEventStream(response.body, onEvent);
 }
 
 export function setCookie(name, value, days = 30) {

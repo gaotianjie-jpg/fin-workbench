@@ -17,6 +17,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]*")
 VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 NUMBERED = re.compile(r"v([0-9]+)")
 PLACEHOLDER = "【占位】"
+LESSON_TWO = ("buyback_extract", "v1")
 
 
 class PromptUnavailable(Exception):
@@ -83,11 +84,12 @@ def get(name, version, *, conn=None) -> Prompt:
     if row:
         return Prompt(source="db", **row)
     body = _file_body(name, version)
+    if not body and (name, version) == LESSON_TWO:
+        # 学员第 2 课要亲手写的那一版：库里没有时，文件不在、是空的、是占位，都是"还没写"。
+        raise PromptUnavailable(409, "请先完成第 2 课的回购抽取提示词")
     if body is None:
         raise PromptUnavailable(404, f"找不到提示词 {name} 的版本 {version}")
     if not body:
-        if name == "buyback_extract":
-            raise PromptUnavailable(409, "请先完成第 2 课的回购抽取提示词")
         raise PromptUnavailable(409, f"提示词 {name} 的版本 {version} 还没写，请先在网页上写好并保存")
     return Prompt(name, version, body, "file")
 

@@ -1,6 +1,10 @@
 """单份公告回购抽取的接口。"""
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+
+from backend.common.context import Context
 
 from . import service
 
@@ -10,7 +14,7 @@ router = APIRouter()
 @router.post("/announcements/{announcement_id}/extract")
 def extract(
     announcement_id: str,
-    request: Request,
+    ctx: Context,
     prompt_version: str = Query("v1", description="提示词版本：先找网页上保存的，再找 prompts/buyback_extract/<版本>.md"),
     route: str | None = Query(None, description="网关路由名，缺省用 BUYBACK_MODEL"),
     save: bool = Query(True, description="核对全过时是否入库"),
@@ -20,11 +24,15 @@ def extract(
     try:
         result = service.extract_announcement(
             announcement_id, prompt_version=prompt_version, route=route, save=save,
-            align=align, trace_id=request.state.trace_id,
+            align=align, trace_id=ctx.trace_id, as_of=ctx.as_of,
         )
     except service.ExtractionUnavailable as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
+    body = result.as_dict()
     if not result.verified and not report:
-        raise HTTPException(422, result.reasons[0])
-    return result.as_dict()
+        # 状态码和 detail 保持原样（第一条原因），响应体另带完整的逐字段结果。
+        return JSONResponse(jsonable_encoder({**body, "detail": result.reasons[0]}), status_code=422)
+    if result.save_error:
+        return JSONResponse(jsonable_encoder({**body, "detail": result.save_error}), status_code=502)
+    return body
 

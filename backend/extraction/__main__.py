@@ -68,30 +68,51 @@ def main():
             sink.close()
     if not done:
         parser.exit(1, "一份也没抽成。\n")
-    passed = sum(r.verified for r in done)
-    raw_passed = sum(r.raw_verified for r in done)
-    filled = sum(v is not None for r in done for v in r.evidence.values())
-    good = sum(bool(v and v.get("verified")) for r in done for v in r.evidence.values())
-    cost = mean(float(r.cost_usd or 0) for r in done)
-    seconds = mean(r.total_ms for r in done) / 1000
-    route = done[0].route
-    print(f"\n{options.prompt_version} / {route} / {done[0].model}：{len(done)} 份，跳过 {skipped} 份")
-    print(f"整份核对通过 {passed}/{len(done)} = {passed / len(done):.0%}"
-          f"（模型原样、不做对齐 {raw_passed}/{len(done)}）")
-    if filled:
-        print(f"有值字段核对通过 {good}/{filled} = {good / filled:.0%}")
-    print(f"单份平均：输入 {mean(r.input_tokens or 0 for r in done):.0f} token，"
-          f"输出 {mean(r.output_tokens or 0 for r in done):.0f} token，"
-          f"${cost:.5f}，{seconds:.1f} 秒")
+    stats = summarize(done)
+    count, route = stats["done"], done[0].route
+    print(f"\n{options.prompt_version} / {route} / {done[0].model}：{count} 份，跳过 {skipped} 份")
+    print(f"整份核对通过 {stats['passed']}/{count} = {stats['passed'] / count:.0%}"
+          f"（模型原样、不做对齐 {stats['raw_passed']}/{count}）")
+    if stats["filled"]:
+        print(f"有值字段核对通过 {stats['good']}/{stats['filled']} = {stats['good'] / stats['filled']:.0%}")
+    tokens = "token 数未知" if stats["input_avg"] is None else (
+        f"输入 {stats['input_avg']:.0f} token，输出 {stats['output_avg']:.0f} token")
+    cost = "费用未知" if stats["cost_avg"] is None else (
+        f"${stats['cost_avg']:.5f}（有费用数据的 {stats['cost_known']}/{count} 份）")
+    print(f"单份平均：{tokens}，{cost}，{stats['seconds_avg']:.1f} 秒")
     if options.record:
         version = f"{options.prompt_version}/{route}"
-        common = {"version": version, "lesson": options.lesson, "sample_size": len(done)}
-        effects.record("extract", "整份核对通过率", round(100 * passed / len(done), 1), unit="%", **common)
-        if filled:
-            effects.record("extract", "字段核对通过率", round(100 * good / filled, 1), unit="%", **common)
-        effects.record("extract", "单份费用", round(cost, 6), unit="美元/份", **common)
-        effects.record("extract", "单份耗时", round(seconds, 2), unit="秒", **common)
+        common = {"version": version, "lesson": options.lesson, "sample_size": count}
+        effects.record("extract", "整份核对通过率", round(100 * stats["passed"] / count, 1), unit="%", **common)
+        if stats["filled"]:
+            effects.record("extract", "字段核对通过率", round(100 * stats["good"] / stats["filled"], 1),
+                           unit="%", **common)
+        if stats["cost_avg"] is not None:
+            # 样本量记的是有费用数据的份数，缺费用的不拿 0 充数。
+            effects.record("extract", "单份费用", round(stats["cost_avg"], 6), unit="美元/份",
+                           **{**common, "sample_size": stats["cost_known"]},
+                           note=f"有费用数据的 {stats['cost_known']}/{count} 份")
+        effects.record("extract", "单份耗时", round(stats["seconds_avg"], 2), unit="秒", **common)
         print("已登记进 effect_metrics。")
+
+
+def summarize(done):
+    """汇总一批抽取结果。费用和 token 的均值只在有数据的样本上算，并给出这样的样本有几份。"""
+    costs = [float(r.cost_usd) for r in done if r.cost_usd is not None]
+    counted = [r for r in done if r.input_tokens is not None and r.output_tokens is not None]
+    return {
+        "done": len(done),
+        "passed": sum(r.verified for r in done),
+        "raw_passed": sum(r.raw_verified for r in done),
+        "filled": sum(v is not None for r in done for v in r.evidence.values()),
+        "good": sum(bool(v and v.get("verified")) for r in done for v in r.evidence.values()),
+        "cost_avg": mean(costs) if costs else None,
+        "cost_known": len(costs),
+        "input_avg": mean(r.input_tokens for r in counted) if counted else None,
+        "output_avg": mean(r.output_tokens for r in counted) if counted else None,
+        "tokens_known": len(counted),
+        "seconds_avg": mean(r.total_ms for r in done) / 1000,
+    }
 
 
 if __name__ == "__main__":
