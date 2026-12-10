@@ -4,8 +4,13 @@ import { formatTime } from "../../../lib/format";
 import { readBackend, readBackendOr } from "../../../lib/server";
 import Workbench from "./Workbench";
 
-export default async function Event({ params }) {
+// 可以带着出处直接打开：/events/<公告编号>?page=2&quote=原句，右边的原件会翻到那页并标出原句。
+export default async function Event({ params, searchParams }) {
   const { id } = await params;
+  const query = await searchParams;
+  const page = Number(query.page);
+  const initialTarget = Number.isInteger(page) && page > 0
+    ? { page, quote: typeof query.quote === "string" ? query.quote : "" } : null;
   let item;
   try {
     item = await readBackend(`/announcements/${encodeURIComponent(id)}`);
@@ -25,7 +30,7 @@ export default async function Event({ params }) {
     </PageHeader>
     {item.archived
       ? <Workbench announcementId={item.announcement_id} canExtract={item.topic === "share_buyback" && !item.code_needs_review}
-          versions={prompts.versions} />
+          versions={prompts.versions} initialTarget={initialTarget} />
       : <Card><p>这份公告的原件还没有归档到外置盘，暂时不能抽取和核验。可以先点右上角看官方原件。</p></Card>}
   </>;
 }

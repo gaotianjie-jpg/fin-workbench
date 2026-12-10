@@ -15,14 +15,14 @@ const MONEY = new Set(["amount_lower", "amount_upper", "price_cap", "repurchased
 const ROUTES = [["buyback", "千问（主力）"], ["buyback-deepseek", "DeepSeek（第二家）"]];
 
 // 核验页的主体：左边选提示词版本和模型抽字段，逐个字段判对错；右边是原件，点字段翻到原句。
-export default function Workbench({ announcementId, canExtract, versions }) {
+export default function Workbench({ announcementId, canExtract, versions, initialTarget = null }) {
   const usable = versions.filter(item => !item.placeholder);
   const [version, setVersion] = useState(usable[0]?.version || "v1");
   const [route, setRoute] = useState(ROUTES[0][0]);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [target, setTarget] = useState(null);
+  const [target, setTarget] = useState(initialTarget);
   const [field, setField] = useState(null);
 
   async function extract() {
