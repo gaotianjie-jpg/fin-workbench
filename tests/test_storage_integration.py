@@ -151,11 +151,12 @@ class StorageIntegrationTests(TestCase):
         # 用本会话的临时目录运行整表重算，生产目录不会参与测试扫描。
         self.conn.execute("""
             CREATE TEMP TABLE raw_announcements
-            (announcement_id text PRIMARY KEY, announcement_time_ms bigint, available_at timestamptz)
+            (announcement_id text PRIMARY KEY, announcement_time_ms bigint, available_at timestamptz,
+             exchange text)
             ON COMMIT DROP
         """)
         midnight = self.start.replace(hour=0)
-        self.conn.execute("INSERT INTO pg_temp.raw_announcements VALUES ('示例', %s, %s)",
+        self.conn.execute("INSERT INTO pg_temp.raw_announcements VALUES ('示例', %s, %s, 'BJ')",
                           (int(midnight.timestamp()) * 1000, self.start))
         calendar = TradingCalendar.load()
         self.assertEqual(recompute(self.conn, calendar), (1, 1))

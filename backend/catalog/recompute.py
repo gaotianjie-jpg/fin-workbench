@@ -11,13 +11,14 @@ def recompute(conn, calendar: TradingCalendar) -> tuple[int, int]:
     with conn.transaction(), conn.cursor(name="raw_availability_scan") as source:
         # 同一时刻只执行一轮重算，目录分页入库和只读查询仍可继续。
         conn.execute("SELECT pg_advisory_xact_lock(74691, 2)")
-        source.execute("SELECT announcement_id, announcement_time_ms, available_at FROM raw_announcements")
+        source.execute(
+            "SELECT announcement_id, announcement_time_ms, available_at, exchange FROM raw_announcements")
         while rows := source.fetchmany(1000):
             scanned += len(rows)
             ids, times = [], []
-            for announcement_id, milliseconds, previous in rows:
+            for announcement_id, milliseconds, previous, exchange in rows:
                 try:
-                    current = available_at(announced_time(milliseconds), calendar)
+                    current = available_at(announced_time(milliseconds), calendar, exchange)
                 except (OverflowError, ValueError) as exc:
                     raise ValueError(f"公告 {announcement_id} 无法重算：{exc}") from exc
                 if current != previous:

@@ -39,7 +39,7 @@ class ClockTests(unittest.TestCase):
         stamp = datetime(2025, 3, 7, 16, tzinfo=SHANGHAI)
         self.assertEqual(available_at(stamp, calendar), datetime(2025, 3, 11, 9, 15, tzinfo=SHANGHAI))
 
-    def test_unknown_publication_time_is_after_close(self):
+    def test_unknown_publication_time_without_exchange_is_conservative(self):
         stamp = datetime(2026, 12, 7, tzinfo=SHANGHAI)
         self.assertGreater(available_at(stamp, self.calendar), stamp.replace(hour=15))
         self.assertEqual(
@@ -48,6 +48,22 @@ class ClockTests(unittest.TestCase):
         )
         self.assertEqual(available_at(stamp + timedelta(milliseconds=1), self.calendar),
                          stamp.replace(hour=15))
+
+    def test_midnight_by_exchange(self):
+        # 2026-12-07 是周一，2026-12-05 是周六。
+        monday = datetime(2026, 12, 7, tzinfo=SHANGHAI)
+        saturday = datetime(2026, 12, 5, tzinfo=SHANGHAI)
+        for exchange, day, expected in [
+            ("SH", monday, "2026-12-07 09:15"), ("SZ", monday, "2026-12-07 09:15"),
+            ("BJ", monday, "2026-12-08 09:15"), (None, monday, "2026-12-08 09:15"),
+            ("SH", saturday, "2026-12-07 09:15"), ("BJ", saturday, "2026-12-07 09:15"),
+        ]:
+            with self.subTest(exchange=exchange, day=day):
+                self.assertEqual(available_at(day, self.calendar, exchange),
+                                 datetime.fromisoformat(expected).replace(tzinfo=SHANGHAI))
+        # 有确切时刻的公告不受交易所影响。
+        self.assertEqual(available_at(monday.replace(hour=10), self.calendar, "SH"),
+                         monday.replace(hour=15))
 
     def test_calendar_bounds_include_both_publication_and_result(self):
         # 固定替换日历的末日为交易日，零点公告顺延后必须越界。
