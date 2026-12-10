@@ -99,7 +99,7 @@ class RunIn(BaseModel):
 @router.post("/lab/batches/{batch_id}/runs")
 def run(batch_id: str, body: RunIn, ctx: Context):
     """跑这一组里的第 seq 次。调模型失败（限流、预算用尽、超时）也返回 200，状态写在行里。"""
-    return _lab(lambda: service.run_once(batch_id, body.seq, trace_id=ctx.trace_id))
+    return _lab(lambda: service.run_once(batch_id, body.seq, trace_id=ctx.trace_id, as_of=ctx.as_of))
 
 
 @router.post("/lab/batches/{batch_id}/record")

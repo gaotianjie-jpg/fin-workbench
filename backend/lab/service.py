@@ -116,7 +116,7 @@ def _verdicts(conn, run_ids):
     return result
 
 
-def run_once(batch_id, seq, *, trace_id=None):
+def run_once(batch_id, seq, *, trace_id=None, as_of=None):
     """跑一组实验里的第 seq 次，留档并返回这一行。同一个 seq 跑过了就直接返回已有的。"""
     with db.connect() as conn:
         batch = _batch(conn, batch_id)
@@ -152,6 +152,7 @@ def run_once(batch_id, seq, *, trace_id=None):
                     row["announcement_id"], prompt_version=row["prompt_version"], route=row["route"],
                     save=bool(params.get("save")), trace_id=trace_id, purpose=f"lab_{kind}",
                     thinking=row["thinking"], temperature=row["temperature"], stream=row["streamed"],
+                    as_of=as_of,
                     **({"dictionary_version": row["dictionary_version"]}
                        if row["dictionary_version"] else {}),
                 )
@@ -276,8 +277,10 @@ def record_effects(batch_id):
         raise LabError(409, "这一组还没有成功的调用，没有数可登记")
     thinking = "思考开" if params.get("thinking") else "思考关"
     version = f"{params.get('prompt_version')}/{params.get('route')}/{thinking}"
-    if params.get("dictionary_version"):
-        version += f"/字典 {params['dictionary_version']}"
+    used = params.get("dictionary_version") or next(
+        (run["dictionary_version"] for run in batch["runs"] if run["dictionary_version"]), None)
+    if used and used != "v0":
+        version += f"/字典 {used}"
     common = {"version": version, "sample_size": summary["ok"]}
     rows = []
 

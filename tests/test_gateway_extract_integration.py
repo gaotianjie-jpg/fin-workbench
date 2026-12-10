@@ -84,3 +84,75 @@ class GatewayExtractIntegrationTests(TestCase):
                     "SELECT * FROM fn_buyback_events_as_of('1990-01-01'::timestamptz)").fetchall()
                 self.assertEqual(rows, [])
                 self.denied("SELECT stage FROM pit_buyback_events")
+
+
+class DictionaryIntegrationTests(GatewayExtractIntegrationTests):
+    """字典的保存、搭配和事件读取，在真库上走一遍。"""
+
+    def spec(self):
+        import json
+
+        from backend.extraction import dictionary as dictionaries
+
+        return json.loads(json.dumps(dictionaries.BUILTIN[dictionaries.SUGGESTED].spec))
+
+    def test_saved_versions_are_numbered_and_come_back_in_field_order(self):
+        from backend.buyback import FIELDS
+        from backend.extraction import dictionary as dictionaries
+
+        taken = [row["version"] for row in self.conn.execute("SELECT version FROM buyback_dictionaries")]
+        expected = max([int(v[1:]) for v in taken if v[1:].isdigit()], default=0) + 1
+        first = dictionaries.save(self.spec(), note="测试", conn=self.conn)
+        second = dictionaries.save(self.spec(), conn=self.conn)
+        self.assertEqual((first.version, second.version), (f"v{expected}", f"v{expected + 1}"))
+        loaded = dictionaries.get(first.version, conn=self.conn)
+        self.assertEqual(list(loaded.spec["fields"]), list(FIELDS))
+        self.assertEqual(loaded.choices()["stage"]["options"][0], "提议")
+        self.assertEqual(dictionaries.versions(conn=self.conn)[0].version, second.version)
+
+    def test_prompt_follows_its_latest_binding(self):
+        from backend.extraction import dictionary as dictionaries
+
+        prompt = f"t{uuid4().hex[:8]}"
+        self.assertEqual(dictionaries.for_prompt(prompt, conn=self.conn).version, "v0")
+        saved = dictionaries.save(self.spec(), conn=self.conn)
+        dictionaries.bind(prompt, saved.version, conn=self.conn)
+        self.assertEqual(dictionaries.for_prompt(prompt, conn=self.conn).version, saved.version)
+        dictionaries.bind(prompt, "v0", conn=self.conn)
+        self.assertEqual(dictionaries.for_prompt(prompt, conn=self.conn).version, "v0")
+        self.assertEqual(dictionaries.bindings(conn=self.conn)[prompt], "v0")
+        self.assertEqual(dictionaries.for_prompt("ref-options", conn=self.conn).version, "ref-options")
+        with self.assertRaises(dictionaries.DictionaryUnavailable):
+            dictionaries.bind(prompt, "v999", conn=self.conn)
+
+    def test_every_revision_of_a_round_is_readable_through_the_function(self):
+        code, day = "000000.SZ", "2025-03-03"
+        self.conn.execute("RESET ROLE")
+        for number, hour in ((1, 10), (2, 11)):
+            self.conn.execute("""
+                INSERT INTO raw_announcements (announcement_id, security_code, security_name, exchange, title,
+                    topic, official_url, announcement_time_ms, announced_at, available_at)
+                VALUES (%s, %s, '示例公司', 'SZ', '示例回购公告', 'share_buyback', 'https://example.invalid/a',
+                        0, %s, %s)
+            """, (f"{self.batch}-{number}", code, f"{day} {hour}:00+08", f"{day} {hour}:00+08"))
+        self.conn.execute("SET LOCAL ROLE fw_app")
+        ids = []
+        for number, stage in ((1, "预案"), (2, "进展")):
+            ids.append(self.conn.execute("""
+                INSERT INTO pit_buyback_events (announcement_id, security_code, first_plan_date, stage,
+                    prompt_version, model, evidence)
+                VALUES (%s, %s, '2025-03-01', %s, 'test', 'test-model', '{}') RETURNING id
+            """, (f"{self.batch}-{number}", code, stage)).fetchone()["id"])
+        self.conn.execute("INSERT INTO buyback_event_dictionary (event_id, dictionary_version) VALUES (%s, 'ref-options')",
+                          (ids[1],))
+        rows = self.conn.execute("""
+            SELECT e.stage, e.revision, coalesce(d.dictionary_version, 'v0') AS dictionary_version
+            FROM fn_buyback_events_as_of(%s) e LEFT JOIN buyback_event_dictionary d ON d.event_id = e.id
+            WHERE e.security_code = %s AND e.first_plan_date = '2025-03-01' AND e.announcement_id LIKE %s
+            ORDER BY e.revision
+        """, (f"{day} 12:00+08", code, self.batch + "%")).fetchall()
+        self.assertEqual([(r["stage"], r["dictionary_version"]) for r in rows], [("预案", "v0"), ("进展", "ref-options")])
+        earlier = self.conn.execute(
+            "SELECT count(*) AS n FROM fn_buyback_events_as_of(%s) WHERE announcement_id LIKE %s",
+            (f"{day} 10:30+08", self.batch + "%")).fetchone()["n"]
+        self.assertEqual(earlier, 1)

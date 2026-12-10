@@ -22,7 +22,11 @@ export default async function Event({ params, searchParams }) {
       <p><Link href="/events">返回公告目录</Link></p>
     </>;
   }
-  const prompts = await readBackendOr("/prompts/buyback_extract", { versions: [] });
+  const [prompts, dictionaries, history] = await Promise.all([
+    readBackendOr("/prompts/buyback_extract", { versions: [] }),
+    readBackendOr("/buyback/dictionaries", { versions: [], bindings: {} }),
+    readBackendOr(`/buyback/announcements/${encodeURIComponent(id)}/events`, { events: [], round: [] }),
+  ]);
   return <>
     <PageHeader title={item.title} note={`${item.security_name} ${item.security_code} · 挂网 ${formatTime(item.published_at)} · 可用 ${formatTime(item.available_at)}`}>
       {item.archived ? <Tag tone="good">有原件</Tag> : <Tag>未归档</Tag>}
@@ -31,7 +35,8 @@ export default async function Event({ params, searchParams }) {
     </PageHeader>
     {item.archived
       ? <Workbench announcementId={item.announcement_id} canExtract={item.topic === "share_buyback" && !item.code_needs_review}
-          versions={prompts.versions} initialTarget={initialTarget} />
+          versions={prompts.versions} initialTarget={initialTarget} dictionaries={dictionaries.versions}
+          bindings={dictionaries.bindings} events={history.events} round={history.round} />
       : <Card><p>这份公告的原件还没有归档到外置盘，暂时不能抽取和核验。可以先点右上角看官方原件。</p></Card>}
   </>;
 }

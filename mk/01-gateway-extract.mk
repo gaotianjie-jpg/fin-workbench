@@ -20,3 +20,22 @@ dev-gateway:
 	@test -n "$(NAME)" && test -n "$(PORT)" || { echo '请设置 NAME=名字 PORT=端口 DB_PORT=数据库端口'; exit 2; }
 	scripts/dev_gateway.sh up "$(NAME)" "$(PORT)" "$(DB_PORT)" $(PHOENIX)
 	scripts/dev_gateway.sh key "$(NAME)" "$(PORT)"
+
+.PHONY: lesson-02-prepare lesson-02-setup
+
+# 第 2 课课前：用备课的选项版提示词先抽约 40 份入库，再把一家公司最近 8 份都抽了（凑出同一轮的几个版本）。
+# 可重跑，已经抽过的跳过。真调模型，约 0.07 美元。正式环境在后端容器里跑；
+# 开发时：make lesson-02-prepare LOCAL=1 DB_PORT=5501
+LESSON_02_LIMIT ?= 40
+lesson-02-prepare:
+ifdef LOCAL
+	@set -a; [ -f "$(GATEWAY_ENV)" ] && . "$(GATEWAY_ENV)"; set +a; \
+	export DATABASE_URL=postgresql://fw_app@127.0.0.1:$(DB_PORT)/workbench; \
+	uv run python -m backend.lab.prepare --limit "$(LESSON_02_LIMIT)"
+else
+	$(COMPOSE) exec -T backend python -m backend.lab.prepare --limit "$(LESSON_02_LIMIT)"
+endif
+
+# 第 2 课没有要埋的靶子（错例从第 3 课开始埋）。
+lesson-02-setup:
+	@echo '第 2 课没有要装的数据。上课前跑 make lesson-02-prepare 和 make lesson-check N=02。'
