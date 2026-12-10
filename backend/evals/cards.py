@@ -49,42 +49,48 @@ def _timing(run_ids, conn):
     }
 
 
+def compute(gold_run_id, silver_run_id, c):
+    """按现在的金标、银标答案和分级清单，给这两次运行算出成绩单上的全部数字（不存库）。"""
+    run = c.execute("SELECT * FROM eval_runs WHERE id = %s", (gold_run_id or silver_run_id,)).fetchone()
+    levels = scoring.read_levels(c)
+    level_of = {item["key"]: item["level"] for item in levels["items"]}
+    gold_answers = gold.answers(c)
+    parts = {}
+    for name, run_id, answers in (("gold", gold_run_id, gold_answers),
+                                  ("silver", silver_run_id, scoring.silver_answers("daily", c))):
+        parts[name] = scoring.evaluate(scoring.run_predictions(run_id, c), answers, level_of) \
+            if run_id and answers else None
+    timing = _timing([i for i in (gold_run_id, silver_run_id) if i], c)
+    yearly = scoring.yearly_volume(c)
+    progress = gold.summary(c)
+    gold_f1 = parts["gold"] and parts["gold"]["overall"]["f1"]
+    silver_f1 = parts["silver"] and parts["silver"]["overall"]["f1"]
+    counts = {level: sum((parts[name] or {"levels": {}})["levels"].get(level, 0) for name in parts)
+              for level in ("fatal", "serious", "minor")}
+    docs = sum((parts[name] or {"docs": 0})["docs"] for name in parts)
+    return {
+        "prompt_version": run["prompt_version"], "route": run["route"], "thinking": run["thinking"],
+        "dict_version": run["dict_version"], "model": timing["model"],
+        "gold": parts["gold"], "silver": parts["silver"],
+        "gap": gold_f1 - silver_f1 if gold_f1 is not None and silver_f1 is not None else None,
+        "levels": counts, "weighted": scoring.weighted(counts, docs),
+        "levels_version": levels["version"], "timing": timing,
+        "yearly_docs": yearly,
+        "yearly_cost_usd": timing["cost_per_doc_usd"] * yearly
+        if timing["cost_per_doc_usd"] is not None else None,
+        "gold_complete": progress["complete"],
+        "gold_reviewed": f"{progress['reviewed_cells']}/{progress['total_cells']}",
+        "notes": [NOTE_SILVER_BIAS] + ([] if progress["complete"] else [
+            (f"金标还没核完（{progress['reviewed_cells']}/{progress['total_cells']} 格），"
+             "金标分只算了八格都核过的那几份。")]),
+    }
+
+
 def build(gold_run_id, silver_run_id, *, label="", group_id=None, lesson=None, conn=None):
-    """按现在的金标、银标答案和分级清单，给这两次运行算一张成绩单并存下来。"""
+    """给这两次运行算一张成绩单并存下来。"""
     with connection(conn) as c:
-        run = c.execute("SELECT * FROM eval_runs WHERE id = %s", (gold_run_id or silver_run_id,)).fetchone()
-        levels = scoring.read_levels(c)
-        level_of = {item["key"]: item["level"] for item in levels["items"]}
-        gold_answers = gold.answers(c)
-        parts = {}
-        for name, run_id, answers in (("gold", gold_run_id, gold_answers),
-                                      ("silver", silver_run_id, scoring.silver_answers("daily", c))):
-            parts[name] = scoring.evaluate(scoring.run_predictions(run_id, c), answers, level_of) \
-                if run_id and answers else None
-        timing = _timing([i for i in (gold_run_id, silver_run_id) if i], c)
-        yearly = scoring.yearly_volume(c)
-        progress = gold.summary(c)
-        gold_f1 = parts["gold"] and parts["gold"]["overall"]["f1"]
-        silver_f1 = parts["silver"] and parts["silver"]["overall"]["f1"]
-        counts = {level: sum((parts[name] or {"levels": {}})["levels"].get(level, 0) for name in parts)
-                  for level in ("fatal", "serious", "minor")}
-        docs = sum((parts[name] or {"docs": 0})["docs"] for name in parts)
-        payload = {
-            "prompt_version": run["prompt_version"], "route": run["route"], "thinking": run["thinking"],
-            "dict_version": run["dict_version"], "model": timing["model"],
-            "gold": parts["gold"], "silver": parts["silver"],
-            "gap": gold_f1 - silver_f1 if gold_f1 is not None and silver_f1 is not None else None,
-            "levels": counts, "weighted": scoring.weighted(counts, docs),
-            "levels_version": levels["version"], "timing": timing,
-            "yearly_docs": yearly,
-            "yearly_cost_usd": timing["cost_per_doc_usd"] * yearly
-            if timing["cost_per_doc_usd"] is not None else None,
-            "gold_complete": progress["complete"],
-            "gold_reviewed": f"{progress['reviewed_cells']}/{progress['total_cells']}",
-            "notes": [NOTE_SILVER_BIAS] + ([] if progress["complete"] else [
-                (f"金标还没核完（{progress['reviewed_cells']}/{progress['total_cells']} 格），"
-                "金标分只算了八格都核过的那几份。")]),
-        }
+        payload = compute(gold_run_id, silver_run_id, c)
+        run = payload
         row = c.execute("""
             INSERT INTO eval_scorecards (group_id, label, prompt_version, route, thinking, dict_version,
                                          gold_run_id, silver_run_id, payload)

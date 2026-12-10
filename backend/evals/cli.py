@@ -1,10 +1,12 @@
 """各个子命令。每个 register_* 往命令行解析器上挂一个子命令，handler 返回退出码。"""
 
+import os
 from datetime import date
+from pathlib import Path
 
 from backend.common import db
 
-from . import cards, checks, config, gold, runner, samples, silver, strata
+from . import cards, checks, compare, config, gold, runner, samples, silver, strata
 from .normalize import FIELD_LABELS
 
 
@@ -360,4 +362,47 @@ def register_lesson_04(commands):
     parser.set_defaults(handler=prepare_04)
 
 
-COMMANDS = [register_extract_batch, register_lesson_03, register_lesson_04]
+def report_dir():
+    """带数字的报告放仓库外。"""
+    folder = Path(os.getenv("FW_REPORTS_DIR") or Path.home() / ".fin-workbench-data" / "reports" / "02-evals")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def eval_compare(options):
+    """改动前后对比：两版都测到（测过的不重跑），出一张 Markdown 对比表。"""
+    config.check_route(options.route)
+    if options.no_run:
+        result = compare.compare(options.base, options.new, route=options.route, thinking=options.thinking)
+    else:
+        result = compare.run_compare(options.base, options.new, route=options.route, thinking=options.thinking,
+                                     rerun_base=options.rerun_base, concurrency=options.concurrency,
+                                     progress=stage_printer())
+    if result["missing"]:
+        print("还没测过：" + "、".join(result["missing"]) + "。去掉 --no-run 让本命令去测。")
+        return 1
+    print(result["markdown"])
+    target = Path(options.out) if options.out else report_dir() / f"eval-compare-{options.base}-{options.new}.md"
+    target.write_text(result["markdown"], encoding="utf-8")
+    print(f"对比表已写到 {target}")
+    print(f"贴进合并请求：scripts/post_eval_compare.sh <合并请求号> {target}")
+    if result.get("stopped"):
+        print(f"注意，有没跑完的：{result['stopped']}。再跑一次本命令接着来。")
+        return 1
+    return 0
+
+
+def register_lesson_05(commands):
+    parser = commands.add_parser("eval-compare", help="改动前后对比，出 Markdown 表")
+    parser.add_argument("--base", required=True, help="改之前的提示词版本")
+    parser.add_argument("--new", required=True, help="改之后的提示词版本")
+    parser.add_argument("--route", default=config.MAIN_ROUTE)
+    parser.add_argument("--thinking", action="store_true")
+    parser.add_argument("--rerun-base", action="store_true", help="把改之前那版再真跑一遍，量两遍之间的波动")
+    parser.add_argument("--no-run", action="store_true", help="只用已有的成绩，不调模型")
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--out", help="对比表写到哪个文件；缺省写到仓库外的报告目录")
+    parser.set_defaults(handler=eval_compare)
+
+
+COMMANDS = [register_extract_batch, register_lesson_03, register_lesson_04, register_lesson_05]

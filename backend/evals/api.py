@@ -11,7 +11,7 @@ from backend.common import db, prompts
 from backend.common.context import Context
 from backend.extraction import OriginalUnavailable
 
-from . import cards, checks, config, gold, jobs, runner, samples, scoring, silver, variants
+from . import cards, checks, compare, config, gold, jobs, runner, samples, scoring, silver, variants
 from .normalize import FIELD_LABELS
 
 router = APIRouter(prefix="/evals")
@@ -382,3 +382,45 @@ def reconcile_doc(batch_id: int, announcement_id: str, ctx: Context):
 @router.get("/pool")
 def pool(limit: int = Query(200, ge=1, le=1000)):
     return checks.pending_pool(limit)
+
+
+# ---- 第 5 课：错例分类、前后对比 ----
+
+@router.get("/errors")
+def errors(card_id: int | None = None):
+    """一张成绩单背后的全部错格，按字段和哪种错归类。带原句，只给登录的工作台看，不进仓库。"""
+    return compare.error_cases(card_id)
+
+
+@router.get("/compare")
+def compare_read(base: str, new: str, route: str = config.MAIN_ROUTE, thinking: bool = False,
+                 new_route: str | None = None):
+    return _guard(lambda: compare.compare(base, new, route=config.check_route(route),
+                                          new_route=new_route and config.check_route(new_route),
+                                          thinking=thinking))
+
+
+class CompareIn(BaseModel):
+    base: str = Field(min_length=1, max_length=40)
+    new: str = Field(min_length=1, max_length=40)
+    route: str = config.MAIN_ROUTE
+    thinking: bool = False
+    rerun_base: bool = False  # 把改之前那版再真跑一遍，量两遍之间的波动
+    concurrency: int = Field(4, ge=1, le=16)
+
+
+@router.post("/compare", status_code=202)
+def compare_run(body: CompareIn):
+    """把两版都测到（测过的不重跑），出前后对比表。结果在任务的 result 里。"""
+    _guard(lambda: config.check_route(body.route))
+    for version in (body.base, body.new):
+        _guard(lambda version=version: prompts.get(PROMPT_NAME, version))
+
+    def work(task):
+        return compare.run_compare(
+            body.base, body.new, route=body.route, thinking=body.thinking, rerun_base=body.rerun_base,
+            concurrency=body.concurrency,
+            progress=lambda stage, done, total: task.progress(
+                stage=stage.replace("gold", "金标").replace("silver", "银标"), done=done, total=total))
+
+    return {"job_id": jobs.start("compare", body.model_dump(), work)}

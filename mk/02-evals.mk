@@ -3,7 +3,7 @@
 
 EVALS = scripts/evals.sh
 
-.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup
+.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup eval-compare lesson-05-prepare lesson-05-setup
 
 # 批量抽取（可断点续跑）：
 #   make extract-batch SET=200 VERSION=ref ROUTE=buyback [CONCURRENCY=4] [THINKING=1] [DICT=版本]
@@ -60,3 +60,23 @@ lesson-04-prepare:
 # 第 4 课没有要埋的靶子：错误分级清单用建议稿起步，学员在网页上改。留这个目标是为了各课命令整齐。
 lesson-04-setup:
 	@echo '第 4 课不用装靶子。课前跑 make lesson-04-prepare，再跑 make lesson-check N=04。'
+
+# 改动前后对比（第 5 课）：两版都测到（测过的不重跑），出 Markdown 对比表，同时写到仓库外的报告目录。
+#   make eval-compare BASE=v1 NEW=v2 [ROUTE=buyback] [RERUN_BASE=1] [NO_RUN=1]
+# RERUN_BASE=1 把改之前那版再真跑一遍，量同一版两遍之间的波动。
+# 贴进合并请求（由主控执行）：scripts/post_eval_compare.sh <合并请求号>
+eval-compare:
+	@test -n "$(BASE)" && test -n "$(NEW)" || { echo '请设置 BASE=改之前的版本 NEW=改之后的版本，例如 make eval-compare BASE=v1 NEW=v2'; exit 2; }
+	@$(EVALS_RUN) eval-compare --base "$(BASE)" --new "$(NEW)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)" \
+	    $(if $(THINKING),--thinking) $(if $(RERUN_BASE),--rerun-base) $(if $(NO_RUN),--no-run) $(if $(OUT),--out "$(OUT)")
+
+# 第 5 课课前批处理：把学员的 v1 在金标和银标上测两遍（第二遍量波动），课上改出 v2 后只需再测 v2。
+#   make lesson-05-prepare [BASE=v1]
+lesson-05-prepare:
+	@$(EVALS_RUN) eval --prompt-version "$(or $(BASE),v1)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)" --lesson 5
+	@$(EVALS_RUN) eval-compare --base "$(or $(BASE),v1)" --new "$(or $(BASE),v1)" --route "$(ROUTE)" \
+	    --concurrency "$(CONCURRENCY)" --rerun-base
+
+# 第 5 课不用装靶子：错例来自真跑出来的成绩单。
+lesson-05-setup:
+	@echo '第 5 课不用装靶子。课前跑 make lesson-05-prepare，再跑 make lesson-check N=05。'
