@@ -1,6 +1,7 @@
 """读公告原件：按页取文字、把原件流出来。抽取、知识库、解析对比都从这里读。"""
 
 import hashlib
+import threading
 from collections import OrderedDict
 from contextlib import contextmanager
 
@@ -16,7 +17,9 @@ ANNOUNCEMENT = """
            local_path, sha256, announcement_time_ms, available_at
     FROM raw_announcements WHERE announcement_id = %s
 """
+# 最近读过的原件的页文字，省得核验页来回点字段时反复解析同一份 PDF。
 _cache: OrderedDict[str, list[str]] = OrderedDict()
+_cache_lock = threading.Lock()
 CACHE_SIZE = 32
 
 
@@ -64,15 +67,17 @@ def open_original(item):
 
 def read_pages(item):
     """返回原件每一页的文字（下标 0 是第 1 页）。先核对 SHA-256，再用 pdfplumber 取字。"""
-    cached = _cache.get(item["sha256"] or "")
-    if cached is not None:
-        _cache.move_to_end(item["sha256"])
-        return list(cached)
+    with _cache_lock:
+        cached = _cache.get(item["sha256"] or "")
+        if cached is not None:
+            _cache.move_to_end(item["sha256"])
+            return list(cached)
     with open_original(item) as stream:
         pages = pdf_text(stream, item["sha256"])
-    _cache[item["sha256"]] = pages
-    while len(_cache) > CACHE_SIZE:
-        _cache.popitem(last=False)
+    with _cache_lock:
+        _cache[item["sha256"]] = pages
+        while len(_cache) > CACHE_SIZE:
+            _cache.popitem(last=False)
     return list(pages)
 
 
