@@ -33,4 +33,9 @@ general_settings:
   database_url: os.environ/DATABASE_URL
 
 litellm_settings:
-  callbacks: ["otel"]
+  # 每次调用送进 Phoenix。用 arize_phoenix 这个回调，Phoenix 里才认得出这是一次大模型调用，
+  # 列表上直接有输入、输出、token 数和耗时；通用的 otel 回调送过去只是一串看不出内容的环节。
+  # 地址和项目名在 infra/compose/01-gateway-extract.yaml 里给。
+  callbacks: ["arize_phoenix"]
+  # 花费上限按周期清零的时刻跟上海走，和顶栏"今日花费"的自然日一致；不设就是 UTC 零点（北京早上 8 点）。
+  timezone: "Asia/Shanghai"
