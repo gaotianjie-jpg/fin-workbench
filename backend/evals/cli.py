@@ -4,7 +4,7 @@ from datetime import date
 
 from backend.common import db
 
-from . import cards, config, gold, runner, samples, silver, strata
+from . import cards, checks, config, gold, runner, samples, silver, strata
 from .normalize import FIELD_LABELS
 
 
@@ -285,4 +285,79 @@ def register_lesson_03(commands):
     parser.set_defaults(handler=evaluate)
 
 
-COMMANDS = [register_extract_batch, register_lesson_03]
+def stage_printer():
+    def show(stage, done, total):
+        if done % 10 == 0 or done == total:
+            print(f"  {stage} {done}/{total}", flush=True)
+    return show
+
+
+def print_checks(found):
+    summary = found["summary"]
+    print(f"\n第 {found['batch_id']} 批核查：提示词 {found['prompt_version']} / {found['route']}，{summary['docs']} 份，"
+          f"评委 {found['judge_route']}（{summary['judge_model'] or '模型未知'}）")
+    print(f"单份抽取本身 {money(summary['base']['cost_per_doc_usd'])}、{summary['base']['seconds_per_doc'] or 0:.1f} 秒")
+    print("| 核查 | 查了几格 | 标可疑 | 每份多花的钱 | 每份多花的时间 |")
+    print("|---|---|---|---|---|")
+    for check in summary["checks"].values():
+        seconds = check["extra_seconds_per_doc"]
+        print(f"| {check['label']} | {check['tested']} | {check['flagged']} | {money(check['extra_cost_per_doc_usd'])} "
+              f"| {'—' if seconds is None else f'{seconds:.3f} 秒'} |")
+    for name, label in (("paraphrase", "换说法后输出不变的比例"), ("twice", "跑两遍输出不变的比例")):
+        stable = summary["stable"][name]
+        print(f"{label}：{percent(stable['rate'])}（{stable['unchanged']}/{stable['cells']} 格）")
+
+
+def print_bias(found):
+    print(f"\n评委偏不偏（第 {found['batch_id']} 批，{found['summary']['docs']} 份金标）：")
+    print("| 评委 | 被评的答案 | 关系 | 评委判对的比例 | 实际对的比例 | 漏放 | 误报 |")
+    print("|---|---|---|---|---|---|---|")
+    for row in found["summary"]["matrix"]:
+        print(f"| {row['judge']} | {row['author']} | {'自己家' if row['same_family'] else '别家'} "
+              f"| {percent(row['pass_rate'])} | {percent(row['true_rate'])} | {row['missed']} | {row['false_alarm']} |")
+
+
+def prepare_04(options):
+    """第 4 课课前批处理：对一批新公告跑四种核查（学员上课时对着这一批判对错），再跑评委偏差演示。"""
+    found = checks.run_checks(
+        prompt_version=options.prompt_version, route=options.route, sample=options.sample, size=options.size,
+        judge_route=options.judge_route, concurrency=options.concurrency, progress=stage_printer())
+    print_checks(found)
+    if found["stopped"]:
+        print(f"没跑完：{found['stopped']}。再跑一次本命令接着来。")
+        return 1
+    if options.skip_bias:
+        return 0
+    authors = options.bias_authors.split(",")
+    run_ids = []
+    for route in authors:
+        card = cards.baseline(options.prompt_version, route=route, lesson=None, sets=("gold",),
+                              concurrency=options.concurrency,
+                              progress=lambda name, done, total, route=route: (done % 10 == 0 or done == total)
+                              and print(f"  {route} 抽金标 {done}/{total}", flush=True))
+        if card["stopped"]:
+            print(f"{route} 没抽完：{card['stopped']}。再跑一次本命令接着来。")
+            return 1
+        run_ids.append(card["gold_run_id"])
+    bias = checks.judge_bias(author_runs=run_ids, judges=authors, limit=options.bias_limit,
+                             concurrency=options.concurrency, progress=stage_printer())
+    print_bias(bias)
+    return 1 if bias["stopped"] else 0
+
+
+def register_lesson_04(commands):
+    parser = commands.add_parser("prepare-04", help="第 4 课课前批处理：四种自动核查和评委偏差演示")
+    parser.add_argument("--prompt-version", default="v1")
+    parser.add_argument("--route", default=config.MAIN_ROUTE)
+    parser.add_argument("--sample", choices=("new", "gold"), default="new")
+    parser.add_argument("--size", type=int, default=10)
+    parser.add_argument("--judge-route", help="评委用哪条路由；缺省选另一家的便宜档")
+    parser.add_argument("--bias-authors", default=f"{config.MAIN_ROUTE},{config.SECOND_ROUTE}",
+                        help="评委偏差演示里互评的几条路由，逗号分隔")
+    parser.add_argument("--bias-limit", type=int, default=20)
+    parser.add_argument("--skip-bias", action="store_true")
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.set_defaults(handler=prepare_04)
+
+
+COMMANDS = [register_extract_batch, register_lesson_03, register_lesson_04]

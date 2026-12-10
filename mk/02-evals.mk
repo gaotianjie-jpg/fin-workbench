@@ -3,7 +3,7 @@
 
 EVALS = scripts/evals.sh
 
-.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup
+.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup
 
 # 批量抽取（可断点续跑）：
 #   make extract-batch SET=200 VERSION=ref ROUTE=buyback [CONCURRENCY=4] [THINKING=1] [DICT=版本]
@@ -46,3 +46,17 @@ lesson-03-prepare:
 #   make lesson-03-setup [TRAPS=8] [SEED=20261211]
 lesson-03-setup:
 	@$(EVALS_RUN) setup-03 $(if $(TRAPS),--traps "$(TRAPS)") $(if $(SEED),--seed "$(SEED)")
+
+# 第 4 课课前批处理（会真调模型，可续跑）：拿学员的 v1 对 10 份没有答案的新公告跑四种核查
+# （课上学员就对着这一批判对错），再让两家模型在金标上互相当评委。
+#   make lesson-04-prepare VERSION=v1 [SIZE=10] [JUDGE=deepseek-flash] [SKIP_BIAS=1] [BIAS_LIMIT=20]
+SIZE ?= 10
+lesson-04-prepare:
+	@$(EVALS_RUN) prepare-04 --prompt-version "$(VERSION)" --route "$(ROUTE)" \
+	    --size "$(SIZE)" --concurrency "$(CONCURRENCY)" $(if $(JUDGE),--judge-route "$(JUDGE)") \
+	    $(if $(BIAS_AUTHORS),--bias-authors "$(BIAS_AUTHORS)") $(if $(BIAS_LIMIT),--bias-limit "$(BIAS_LIMIT)") \
+	    $(if $(SKIP_BIAS),--skip-bias)
+
+# 第 4 课没有要埋的靶子：错误分级清单用建议稿起步，学员在网页上改。留这个目标是为了各课命令整齐。
+lesson-04-setup:
+	@echo '第 4 课不用装靶子。课前跑 make lesson-04-prepare，再跑 make lesson-check N=04。'

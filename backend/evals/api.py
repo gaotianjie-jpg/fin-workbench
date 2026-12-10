@@ -11,7 +11,7 @@ from backend.common import db, prompts
 from backend.common.context import Context
 from backend.extraction import OriginalUnavailable
 
-from . import cards, config, gold, jobs, runner, samples, scoring, silver
+from . import cards, checks, config, gold, jobs, runner, samples, scoring, silver, variants
 from .normalize import FIELD_LABELS
 
 router = APIRouter(prefix="/evals")
@@ -248,3 +248,137 @@ def holdout_reveal(body: Target, ctx: Context):
                                      progress=task.step("留出的银标"))
 
     return {"already": False, "job_id": jobs.start("holdout", body.model_dump(), work)}
+
+
+# ---- 第 4 课：四种自动核查、错误分级清单、对表、待审池 ----
+
+class ChecksIn(Target):
+    sample: Literal["new", "gold"] = "new"  # new：没有答案的新公告；gold：金标那 20 份
+    size: int = Field(10, ge=1, le=50)
+    judge_route: str | None = None
+
+
+@router.get("/checks")
+def checks_latest():
+    with db.connect() as conn:
+        latest = checks.latest_batch("checks", conn)
+        return {"batch": latest, "bias": checks.latest_batch("judge_bias", conn),
+                "labels": checks.CHECK_LABELS, "variants": variants.VARIANTS,
+                "default_variant": variants.DEFAULT, "reword_route": variants.REWORD_ROUTE}
+
+
+@router.post("/checks", status_code=202)
+def checks_run(body: ChecksIn):
+    body.checked()
+    if body.judge_route:
+        _guard(lambda: config.check_route(body.judge_route))
+
+    def work(task):
+        return checks.run_checks(
+            prompt_version=body.prompt_version, route=body.route, thinking=body.thinking,
+            sample=body.sample, size=body.size, judge_route=body.judge_route,
+            concurrency=body.concurrency,
+            progress=lambda stage, done, total: task.progress(stage=stage, done=done, total=total))
+
+    with db.connect() as conn:
+        estimate = runner.estimate(body.size * 3, route=body.route, thinking=body.thinking,
+                                   prompt_version=body.prompt_version, concurrency=body.concurrency, conn=conn)
+    return {"job_id": jobs.start("checks", body.model_dump(), work), "estimate": estimate}
+
+
+@router.get("/checks/variant")
+def checks_variant(prompt_version: str):
+    """换个说法问用的那一版提示词长什么样。改写稿还没生成时 reworded 为空。"""
+    original = _guard(lambda: prompts.get(PROMPT_NAME, prompt_version)).body
+    try:
+        reworded = variants.reworded(prompt_version, create=False)
+    except prompts.PromptUnavailable:
+        reworded = None
+    return {"prompt_version": prompt_version, "original": original, "reworded": reworded,
+            "reorder_note": variants.reorder("").strip()}
+
+
+@router.get("/checks/{batch_id}/flagged")
+def checks_flagged(batch_id: int, check: Literal["rules", "twice", "judge", "paraphrase"]):
+    return {"items": checks.flagged(batch_id, check)}
+
+
+class BiasIn(BaseModel):
+    prompt_version: str = Field(min_length=1, max_length=40)
+    authors: list[str] = Field(default_factory=lambda: [config.MAIN_ROUTE, config.SECOND_ROUTE],
+                               min_length=2, max_length=3)
+    judges: list[str] | None = None  # 缺省就是 authors 这几款自己当评委
+    limit: int = Field(20, ge=1, le=20)
+    concurrency: int = Field(4, ge=1, le=16)
+
+
+@router.post("/checks/bias", status_code=202)
+def checks_bias(body: BiasIn):
+    """评委偏不偏：几家各自在金标上抽一遍（抽过的接着用），再让每个评委把每一家的结果都评一遍。"""
+    judges = body.judges or body.authors
+    for route in (*body.authors, *judges):
+        _guard(lambda route=route: config.check_route(route))
+    _guard(lambda: prompts.get(PROMPT_NAME, body.prompt_version))
+
+    def work(task):
+        run_ids = []
+        for route in body.authors:
+            card = cards.baseline(body.prompt_version, route=route, lesson=None, sets=("gold",),
+                                  concurrency=body.concurrency,
+                                  progress=lambda name, done, total, route=route: task.progress(
+                                      stage=f"{route} 先抽一遍金标", done=done, total=total))
+            if card["stopped"]:
+                raise ValueError(f"{route} 没抽完：{card['stopped']}")
+            run_ids.append(card["gold_run_id"])
+        return checks.judge_bias(author_runs=run_ids, judges=judges, limit=body.limit,
+                                 concurrency=body.concurrency,
+                                 progress=lambda stage, done, total: task.progress(stage=stage, done=done, total=total))
+
+    return {"job_id": jobs.start("judge_bias", body.model_dump(), work)}
+
+
+@router.get("/levels")
+def levels_read():
+    return scoring.read_levels()
+
+
+class LevelIn(BaseModel):
+    key: str
+    level: Literal["fatal", "serious", "minor", "ignore"]
+    note: str | None = Field(None, max_length=1000)
+
+
+class LevelsIn(BaseModel):
+    items: list[LevelIn] = Field(min_length=1, max_length=50)
+
+
+@router.post("/levels", status_code=201)
+def levels_save(body: LevelsIn, ctx: Context):
+    return _guard(lambda: scoring.save_levels([item.model_dump() for item in body.items], role=ctx.role))
+
+
+@router.get("/reconcile")
+def reconcile_latest(batch_id: int | None = None):
+    with db.connect() as conn:
+        latest = checks.batch(batch_id, conn) if batch_id else checks.latest_batch("checks", conn)
+        if latest is None:
+            return {"batch": None}
+        return {"batch": latest, "docs": checks.reconcile_docs(latest["batch_id"], conn),
+                "result": checks.reconcile(latest["batch_id"], conn=conn)}
+
+
+@router.post("/reconcile/{batch_id}/record")
+def reconcile_record(batch_id: int):
+    """把对表的一致比例登记成第 4 课的效果数字。"""
+    return _guard(lambda: checks.reconcile(batch_id, lesson=4))
+
+
+@router.get("/reconcile/{batch_id}/{announcement_id}")
+def reconcile_doc(batch_id: int, announcement_id: str, ctx: Context):
+    _visible(announcement_id, ctx)
+    return _guard(lambda: checks.reconcile_doc(batch_id, announcement_id))
+
+
+@router.get("/pool")
+def pool(limit: int = Query(200, ge=1, le=1000)):
+    return checks.pending_pool(limit)

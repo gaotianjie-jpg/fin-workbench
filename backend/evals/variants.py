@@ -35,13 +35,17 @@ def reworded(prompt_version, *, create=True):
         if not create:
             raise
     original = prompts.get(PROMPT_NAME, prompt_version).body
-    answer = llm.chat(
-        [{"role": "system", "content": REWORD_INSTRUCTION}, {"role": "user", "content": original}],
-        route=REWORD_ROUTE, purpose="eval_reword", temperature=0.7,
-    )
-    body = answer.text.strip()
-    if len(body) < len(original) * 0.5 or any(name not in body for name in FIELDS):
-        raise llm.LLMBadResponse("改写稿丢了内容（太短或缺字段名），请重试")
+    for attempt in range(3):
+        answer = llm.chat(
+            [{"role": "system", "content": REWORD_INSTRUCTION}, {"role": "user", "content": original}],
+            route=REWORD_ROUTE, purpose="eval_reword", temperature=0.7,
+        )
+        body = answer.text.strip()
+        # 改写稿不能丢东西：太短、缺字段名的不要，重来。
+        if len(body) >= len(original) * 0.5 and all(name in body for name in FIELDS):
+            break
+        if attempt == 2:
+            raise llm.LLMBadResponse("改写稿丢了内容（太短或缺字段名），请重试")
     prompts.save(ALT_NAME, body, version=version,
                  note=f"评测用：{PROMPT_NAME} {prompt_version} 的等价改写稿（{REWORD_ROUTE} 生成）")
     return body
