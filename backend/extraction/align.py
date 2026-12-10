@@ -11,7 +11,7 @@ from backend.buyback import FIELDS, _evidence_problem
 
 def _ignorable(char):
     # 空白，以及符号字体留下的私用区字符（版面上的项目符号）。
-    return char.isspace() or "" <= char <= ""
+    return char.isspace() or "\ue000" <= char <= "\uf8ff"
 
 
 def _squeeze(text):

@@ -197,6 +197,33 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(len(self.rows), 2)
 
 
+    def test_sse_wraps_a_stream_for_the_browser(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        usage = {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.00001}
+        self.reply = lambda request: httpx.Response(200, headers=HEADERS, content=sse(
+            delta(reasoning_content="想"), delta(content="答"), {"choices": [], "usage": usage}))
+        app = FastAPI()
+
+        @app.post("/ask")
+        def ask():
+            running = llm.chat_stream([{"role": "user", "content": "问"}], route="demo", purpose="qa")
+            return llm.sse(running, done=lambda result: {"answer_chars": len(result.text)})
+
+        response = TestClient(app).post("/ask")
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+        self.assertEqual(events[:2], [{"type": "reasoning", "text": "想"}, {"type": "text", "text": "答"}])
+        self.assertEqual((events[2]["type"], events[2]["model"], events[2]["answer_chars"]),
+                         ("done", "dashscope/demo-plus", 1))
+        self.assertEqual(events[2]["usage"]["cost_usd"], "0.00001")
+        self.reply = lambda request: httpx.Response(429, json={"error": {"message": "Rate limit"}})
+        events = [json.loads(line[5:]) for line in TestClient(app).post("/ask").text.splitlines()
+                  if line.startswith("data:")]
+        self.assertEqual(events, [{"type": "error", "detail": "模型网关限流或预算已用尽", "status": 429}])
+
+
 class RecordTests(unittest.TestCase):
     def test_failed_bookkeeping_never_breaks_the_call(self):
         handler = httpx.MockTransport(lambda request: httpx.Response(200, headers=HEADERS, json=completion("好")))

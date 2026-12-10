@@ -326,6 +326,33 @@ class LLMStream:
                 call.fail(error, partial)
 
 
+def sse(stream, *, done=None):
+    """把一次流式调用包成给浏览器的 SSE 响应（text/event-stream），接口里直接 return。
+
+    逐个事件是一行 data: 加 JSON：{"type": "reasoning" | "text", "text": ...}，
+    最后一个是 {"type": "done", "usage": {...}, "model": ..., "trace_id": ...}，done 里可以
+    再塞自己的字段（传一个接收 LLMResult、返回字典的函数）。中途出错发 {"type": "error", "detail": ...}。
+    网页用 web/lib/client.js 的 streamApi 读。
+    """
+    from fastapi.responses import StreamingResponse
+
+    def line(payload):
+        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    def events():
+        try:
+            for kind, piece in stream.events():
+                yield line({"type": kind, "text": piece})
+            result = stream.result
+            yield line({"type": "done", "usage": result.usage(), "model": result.model,
+                        "trace_id": result.trace_id, **(done(result) if done else {})})
+        except LLMError as error:
+            yield line({"type": "error", "detail": error.detail, "status": error.status_code})
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 def _finish(call, text, reasoning, tool_calls, finish, partial):
     usage = partial.get("usage") or {}
     details = usage.get("completion_tokens_details") or {}

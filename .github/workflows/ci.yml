@@ -77,7 +77,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: 安装依赖
+        run: npm ci
+      - name: 测试网页的纯函数
+        run: npm test
       - name: 构建网页
-        run: |
-          npm ci
-          npm run build
+        run: npm run build

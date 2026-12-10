@@ -1,0 +1,20 @@
+# 示例：给系统加一个新服务。复制成 infra/compose/<工作流>.yaml 再改。
+services:
+  example-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "backend.example"]
+    environment:
+      DATABASE_URL: postgresql://fw_app:${APP_DB_PASSWORD:?请配置应用密码}@postgres:5432/workbench
+      LITELLM_BASE_URL: http://litellm:4000/v1
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      TZ: Asia/Shanghai
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "print('ok')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

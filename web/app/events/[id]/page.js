@@ -1,0 +1,31 @@
+import Link from "next/link";
+import { Card, ErrorNote, PageHeader, Tag } from "../../../components/ui";
+import { formatTime } from "../../../lib/format";
+import { readBackend, readBackendOr } from "../../../lib/server";
+import Workbench from "./Workbench";
+
+export default async function Event({ params }) {
+  const { id } = await params;
+  let item;
+  try {
+    item = await readBackend(`/announcements/${encodeURIComponent(id)}`);
+  } catch (error) {
+    return <>
+      <PageHeader title="原件核验" />
+      <ErrorNote>{error.status === 404 ? error.message : "这份公告暂不可读，请检查后端和数据库。"}</ErrorNote>
+      <p><Link href="/events">返回公告目录</Link></p>
+    </>;
+  }
+  const prompts = await readBackendOr("/prompts/buyback_extract", { versions: [] });
+  return <>
+    <PageHeader title={item.title} note={`${item.security_name} ${item.security_code} · 挂网 ${formatTime(item.published_at)} · 可用 ${formatTime(item.available_at)}`}>
+      {item.archived ? <Tag tone="good">有原件</Tag> : <Tag>未归档</Tag>}
+      <a className="button small" href={item.official_url} target="_blank" rel="noreferrer">官方原件</a>
+      <Link className="button small ghost" href="/events">返回目录</Link>
+    </PageHeader>
+    {item.archived
+      ? <Workbench announcementId={item.announcement_id} canExtract={item.topic === "share_buyback" && !item.code_needs_review}
+          versions={prompts.versions} />
+      : <Card><p>这份公告的原件还没有归档到外置盘，暂时不能抽取和核验。可以先点右上角看官方原件。</p></Card>}
+  </>;
+}
