@@ -120,6 +120,23 @@ def create_run(spec: RunSpec, conn=None):
         return run(own)
 
 
+def add_items(run_id, ids, conn=None):
+    """给已有的运行追加要跑的公告（银标一批一批往下抽时用）。已在队里的跳过，返回新加了几份。"""
+    def add(c):
+        with c.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO eval_run_items (run_id, announcement_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                [(run_id, announcement_id) for announcement_id in ids])
+        total = c.execute("SELECT count(*) AS n FROM eval_run_items WHERE run_id = %s", (run_id,)).fetchone()["n"]
+        before = c.execute("UPDATE eval_runs SET total = %s WHERE id = %s RETURNING total", (total, run_id))
+        return before.fetchone()["total"]
+
+    if conn is not None:
+        return add(conn)
+    with db.connect() as own:
+        return add(own)
+
+
 def find_run(group_id, label):
     """同一组里同一个标签的运行只建一次，续跑时找回来。"""
     with db.connect() as conn:

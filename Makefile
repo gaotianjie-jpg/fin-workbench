@@ -52,9 +52,7 @@ test-db:
 recompute-available:
 	$(COMPOSE) exec -T backend python -m backend.catalog.recompute
 
-# 评测从第 3 课开始。
-eval:
-	@echo '第 3 课加'; exit 1
+# 评测（make eval、make eval-compare 等）在 mk/02-evals.mk。
 
 # 采集指定日期范围的目录，PDF 可选 none、buyback 或 all。
 ingest-catalog:

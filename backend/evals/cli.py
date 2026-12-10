@@ -1,8 +1,11 @@
 """各个子命令。每个 register_* 往命令行解析器上挂一个子命令，handler 返回退出码。"""
 
+from datetime import date
+
 from backend.common import db
 
-from . import runner
+from . import cards, config, gold, runner, samples, silver, strata
+from .normalize import FIELD_LABELS
 
 
 def money(value):
@@ -107,4 +110,179 @@ def register_extract_batch(commands):
     parser.set_defaults(handler=extract_batch)
 
 
-COMMANDS = [register_extract_batch]
+def percent(value):
+    return "—" if value is None else f"{100 * value:.1f}%"
+
+
+def print_coverage(found):
+    print(f"\n按标题分层（考题只取 {found['before']} 之前挂网、已有原件的）：")
+    print("| 层 | 全部回购公告 | 占比 | 已有原件 | 能进考题 |")
+    print("|---|---|---|---|---|")
+    for item in found["items"]:
+        print(f"| {item['label']} | {item['total']} | {percent(item['total'] / found['total'])} "
+              f"| {item['with_original']} | {item['eligible']} |")
+    print(f"标题规则归进七个有名字的层的有 {found['named']} 份，占 {percent(found['named_share'])}；"
+          f"其余 {found['total'] - found['named']} 份归“其他”。")
+
+
+def coverage(options):
+    print_coverage(samples.coverage(before=options.before))
+    return 0
+
+
+def print_silver(stats):
+    print(f"\n银标：送抽 {stats['sent']} 份 → 主力核对全过 {stats['main_verified']} 份 → "
+          f"两家都核对全过 {stats['both_verified']} 份 → 逐字段一致 {stats['agreed_count']} 份，"
+          f"通过率 {percent(stats['pass_rate'])}")
+    print(f"  入库银标 {stats['silver_total']} 份：日常 {stats['daily']}，留出 {stats['holdout']}；"
+          f"两次运行合计 {money(stats['cost_usd'])}")
+    worst = sorted(stats["differs"], key=lambda item: -item["count"])[:3]
+    print("  两家都过了核对却不一致，最常见在：" + "、".join(f"{i['label']} {i['count']} 次" for i in worst))
+
+
+def prepare_03(options):
+    """第 3 课课前批处理：抽金标、预填、排候选池、生成银标。每一步都可重跑，做过的不重做。"""
+    found = samples.coverage(before=options.before)
+    print_coverage(found)
+    drawn = samples.draw_gold(seed=options.seed, before=options.before)
+    print(f"\n金标 {len(drawn['items'])} 份（种子 {options.seed}，{'新抽' if drawn['created'] else '已有，没有重抽'}）：")
+    for code in strata.ORDER:
+        count = sum(item["stratum"] == code for item in drawn["items"])
+        if count or drawn["shortfall"].get(code):
+            short = drawn["shortfall"].get(code)
+            print(f"  {strata.LABELS[code]}：{count} 份" + (f"（原件不够，缺 {short} 份）" if short else ""))
+    pool = samples.draw_pool(size=options.pool_size, seed=options.seed, before=options.before)
+    print(f"银标候选池 {pool['size']} 份（按随机序，不含金标和“其他”层）")
+    if options.dry_run:
+        for route, count, what in ((options.prefill_route, len(drawn["items"]), "金标预填"),
+                                   (options.main_route, options.target, f"银标主力（按 {options.target} 份算下限，实际份数 = 目标 ÷ 通过率）")):
+            print(f"{what}：", end="")
+            print_estimate(runner.estimate(count, route=route, prompt_version=options.prompt_version,
+                                           concurrency=options.concurrency), count, route)
+        return 0
+    filled = gold.prefill(route=options.prefill_route, prompt_version=options.prompt_version,
+                          concurrency=options.concurrency, progress=progress_printer())
+    print_summary(filled)
+    print(f"金标预填 {filled['prefilled']} / {len(drawn['items'])} 份")
+    if options.target > 0:
+        stats = silver.generate(
+            target=options.target, main_route=options.main_route, second_route=options.second_route,
+            prompt_version=options.prompt_version, concurrency=options.concurrency,
+            max_candidates=options.max_candidates, seed=options.seed,
+            progress=lambda stage, done, total: (done % 20 == 0 or done == total)
+            and print(f"  {stage} {done}/{total}", flush=True))
+        print_silver(stats)
+        if stats["stopped"]:
+            print(f"没跑完：{stats['stopped']}。再跑一次本命令接着来。")
+            return 1
+        if stats["agreed_count"] < options.target:
+            print(f"候选用完了也只凑到 {stats['agreed_count']} 份，没到目标 {options.target}。"
+                  "调大 MAX_CANDIDATES 或 POOL 再跑。")
+    print("\n下一步：make lesson-03-setup（埋错例）。")
+    return 0 if filled["prefilled"] == len(drawn["items"]) else 1
+
+
+def setup_03(options):
+    """第 3 课装靶子：在金标预填里埋错例。埋过就不再埋。"""
+    with db.connect() as conn:
+        gold_count = conn.execute("SELECT count(*) AS n FROM eval_set_items WHERE set_name = 'gold'").fetchone()["n"]
+        filled = conn.execute("SELECT count(*) AS n FROM eval_gold_prefill").fetchone()["n"]
+    if not gold_count or filled < gold_count:
+        print(f"金标预填还没齐（{filled}/{gold_count}），先跑 make lesson-03-prepare。")
+        return 1
+    try:
+        planted = gold.plant_traps(seed=options.seed, count=options.traps)
+    except gold.GoldError as exc:
+        print(exc.detail)
+        return 1
+    with db.connect() as conn:
+        kinds = conn.execute("SELECT trap_type, count(*) AS n FROM eval_gold_traps GROUP BY 1 ORDER BY 1").fetchall()
+    print(f"埋了 {planted['planted']} 处错格（{'这次新埋' if planted['created'] else '之前埋好的，没有动'}）："
+          + "、".join(f"{gold.TRAP_LABELS.get(k['trap_type'], k['trap_type'])} {k['n']} 格" for k in kinds))
+    print("位置只记在 eval_gold_traps 表里，核完之前页面上看不到。")
+    return 0
+
+
+def card_text(card):
+    """成绩单的文字版。"""
+    lines = [(f"成绩单 #{card['id']}：提示词 {card['prompt_version']} / {card['route']}"
+             f"{'（开思考）' if card['thinking'] else ''} / {card['model'] or '模型未知'}")]
+    lines += ["| 考题 | 份数 | 抽得准 | 抽得全 | F1 | 整份核对通过率 |", "|---|---|---|---|---|---|"]
+    for name, label in (("gold", "金标"), ("silver", "银标（日常）")):
+        part = card[name]
+        if part:
+            o = part["overall"]
+            lines.append(f"| {label} | {part['docs']} | {percent(o['precision'])} | {percent(o['recall'])} "
+                         f"| {percent(o['f1'])} | {percent(part['verify_rate'])} |")
+        else:
+            lines.append(f"| {label} | 0 | — | — | — | — |")
+    timing = card["timing"]
+    lines.append(f"金标分减银标分：{'—' if card['gap'] is None else f'{100 * card['gap']:+.1f} 个百分点'}；"
+                 f"致命 {card['levels']['fatal']} 条、严重 {card['levels']['serious']} 条、"
+                 f"一般 {card['levels']['minor']} 条，加权错误分 {card['weighted']}")
+    lines.append(f"单份费用 {money(timing['cost_per_doc_usd'])}（{timing['cost_known']}/{timing['docs']} 份有费用数据），"
+                 f"一年 {card['yearly_docs']} 份约 {money(card['yearly_cost_usd'])}；"
+                 f"首字延迟 中位 {timing['ttft_ms_p50'] or 0:.0f} / 95 分位 {timing['ttft_ms_p95'] or 0:.0f} 毫秒，"
+                 f"总耗时 中位 {timing['total_ms_p50'] or 0:.0f} / 95 分位 {timing['total_ms_p95'] or 0:.0f} 毫秒；"
+                 f"失败率 {percent(timing['fail_rate'])}")
+    if card["gold"]:
+        lines += ["", "金标逐字段：", "| 字段 | 抽得准 | 抽得全 | F1 | 对 | 填错 | 漏抽 |", "|---|---|---|---|---|---|---|"]
+        for name, part in card["gold"]["fields"].items():
+            lines.append(f"| {FIELD_LABELS[name]} | {percent(part['precision'])} | {percent(part['recall'])} "
+                         f"| {percent(part['f1'])} | {part['tp']} | {part['fp']} | {part['fn']} |")
+    lines += ["", *[f"注：{note}" for note in card["notes"]]]
+    return "\n".join(lines)
+
+
+def evaluate(options):
+    """一键测基线：金标加日常银标各跑一遍，出成绩单并登记效果数字。"""
+    config.check_route(options.route)
+    card = cards.baseline(
+        options.prompt_version, route=options.route, thinking=options.thinking, fresh=options.fresh,
+        concurrency=options.concurrency, lesson=options.lesson,
+        progress=lambda name, done, total: (done % 20 == 0 or done == total)
+        and print(f"  {name} {done}/{total}", flush=True))
+    print(card_text(card))
+    if card["stopped"]:
+        print(f"没跑完：{card['stopped']}。再跑一次本命令接着来。")
+        return 1
+    return 0
+
+
+def _common(parser):
+    parser.add_argument("--seed", type=int, default=samples.DEFAULT_SEED)
+    parser.add_argument("--before", type=date.fromisoformat, default=samples.DEFAULT_BEFORE,
+                        help="只抽这一天之前挂网的公告")
+    parser.add_argument("--concurrency", type=int, default=4)
+
+
+def register_lesson_03(commands):
+    parser = commands.add_parser("coverage", help="按标题分层，各层有多少份")
+    _common(parser)
+    parser.set_defaults(handler=coverage)
+    parser = commands.add_parser("prepare-03", help="第 3 课课前批处理：抽金标、预填、生成银标")
+    _common(parser)
+    parser.add_argument("--prompt-version", default="ref")
+    parser.add_argument("--prefill-route", default=config.MAIN_ROUTE)
+    parser.add_argument("--main-route", default=config.MAIN_ROUTE)
+    parser.add_argument("--second-route", default=config.SECOND_ROUTE)
+    parser.add_argument("--target", type=int, default=200, help="要多少份银标；0 表示这次不生成银标")
+    parser.add_argument("--pool-size", type=int, default=2000)
+    parser.add_argument("--max-candidates", type=int, help="最多送抽多少份候选")
+    parser.add_argument("--dry-run", action="store_true", help="只抽样和估费用，不调模型")
+    parser.set_defaults(handler=prepare_03)
+    parser = commands.add_parser("setup-03", help="第 3 课装靶子：在金标预填里埋错例")
+    parser.add_argument("--seed", type=int, default=samples.DEFAULT_SEED)
+    parser.add_argument("--traps", type=int, default=8)
+    parser.set_defaults(handler=setup_03)
+    parser = commands.add_parser("eval", help="一键测基线：金标加银标，出成绩单")
+    parser.add_argument("--prompt-version", default="v1")
+    parser.add_argument("--route", default=config.MAIN_ROUTE)
+    parser.add_argument("--thinking", action="store_true")
+    parser.add_argument("--fresh", action="store_true", help="不接着用已有的运行，重新真跑一遍")
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--lesson", type=int, default=3)
+    parser.set_defaults(handler=evaluate)
+
+
+COMMANDS = [register_extract_batch, register_lesson_03]

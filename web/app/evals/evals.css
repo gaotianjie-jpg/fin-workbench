@@ -1,0 +1,46 @@
+/* 评测实验室（/evals）自己的样式。颜色、圆角都用 app/style.css 里的变量。 */
+.eval-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin: 0 0 1.25rem; padding: 0 0 .5rem; border-bottom: 1px solid var(--line) }
+.eval-tabs a { padding: .3rem .75rem; border-radius: var(--radius); text-decoration: none; color: var(--muted); font-size: .875rem }
+.eval-tabs a:hover { background: #e9eeec }
+.eval-tabs a[aria-current] { background: var(--accent-soft); color: #184d45; font-weight: 650 }
+.eval-tabs .lesson { color: var(--muted); font-size: .75rem; padding: .45rem .25rem 0 .75rem }
+
+.cell-list { list-style: none; margin: 0; padding: 0 }
+.cell-item { border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .8rem; margin-bottom: .5rem; background: var(--surface); cursor: pointer }
+.cell-item.active { background: #fff8d6; border-color: #d9c36a }
+.cell-item.done { border-left: 4px solid var(--good) }
+.cell-item.changed { border-left: 4px solid var(--warn) }
+.cell-item.flagged { border-left: 4px solid var(--bad) }
+.cell-head { display: flex; gap: .75rem; align-items: baseline; justify-content: space-between; flex-wrap: wrap }
+.cell-name { font-weight: 650; min-width: 6rem }
+.cell-value { font-size: 1.05rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.cell-value.empty-value { color: var(--muted); font-size: .9rem }
+.cell-quote { color: var(--muted); font-size: .82rem; margin-top: .25rem; overflow-wrap: anywhere; white-space: pre-wrap }
+.cell-actions { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap }
+.cell-form { margin-top: .6rem; padding-top: .6rem; border-top: 1px dashed var(--line); display: grid; gap: .5rem; cursor: default }
+.cell-form input[type="text"], .cell-form textarea { width: 100% }
+.cell-form textarea { min-height: 3.2rem; resize: vertical }
+.candidates { list-style: none; margin: 0; padding: 0; max-height: 12rem; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius) }
+.candidates li { padding: .35rem .6rem; border-bottom: 1px solid var(--line); cursor: pointer; font-size: .85rem; white-space: pre-wrap }
+.candidates li:last-child { border-bottom: 0 }
+.candidates li:hover, .candidates li.picked { background: #fff8d6 }
+.row-gap { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap }
+.doc-nav { display: flex; gap: .75rem; align-items: center; justify-content: space-between; margin-bottom: .75rem; flex-wrap: wrap }
+
+.progress { height: .5rem; border-radius: 1rem; background: #e3e9e8; overflow: hidden; margin: .4rem 0 }
+.progress > span { display: block; height: 100%; background: var(--accent); transition: width .3s }
+.job-box { border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .9rem; margin: .75rem 0; background: #fbfcfb }
+.plain-note { color: var(--muted); font-size: .85rem; margin: .4rem 0 }
+.warn-note { padding: .6rem .9rem; border-radius: var(--radius); margin: .75rem 0; border: 1px solid #e6d19a; background: var(--warn-soft); color: var(--warn) }
+.better { color: var(--good); font-weight: 650 } .worse { color: var(--bad); font-weight: 650 }
+.checks { display: flex; gap: .75rem 1.25rem; flex-wrap: wrap; margin: .5rem 0 }
+.checks label { display: inline-flex; gap: .35rem; align-items: center }
+.level-pick { display: inline-flex; gap: .25rem }
+.level-pick button { font: inherit; font-size: .8rem; padding: .1rem .55rem; border-radius: var(--radius); border: 1px solid #9fb0b0; background: var(--surface); cursor: pointer }
+.level-pick button.on.fatal { background: var(--bad); border-color: var(--bad); color: white }
+.level-pick button.on.serious { background: var(--warn); border-color: var(--warn); color: white }
+.level-pick button.on.minor { background: var(--info); border-color: var(--info); color: white }
+.level-pick button.on.ignore { background: #6b7d80; border-color: #6b7d80; color: white }
+.md-box { white-space: pre-wrap; font: .82rem/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: #f8faf9; border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; overflow-x: auto }
+.weight-row { display: grid; grid-template-columns: 5rem 1fr 3rem; gap: .5rem; align-items: center; max-width: 28rem }
+@media (max-width: 70rem) { .split { grid-template-columns: 1fr } .split-right { position: static } }

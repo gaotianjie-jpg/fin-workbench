@@ -47,17 +47,17 @@ def normalize(field, cell):
         return None
     if not isinstance(raw, str):
         return Invalid(str(raw))
+    text = "".join(raw.split())  # 版面带来的空格和换行不算数：“5,000万\n元”就是 5,000万元
     try:
         if field in MONEY_FIELDS:
-            text = raw.strip()
             if field == "price_cap":
                 text = text.removesuffix("/股").removesuffix("／股")
             return amount_in_yuan(text)
         if field == "first_plan_date":
-            return plan_date(raw.strip()).isoformat()
+            return plan_date(text).isoformat()
     except (TypeError, ValueError):
         return Invalid(raw)
-    return "".join(raw.split())
+    return text
 
 
 def normalize_all(cells):

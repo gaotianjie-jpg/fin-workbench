@@ -3,7 +3,7 @@
 
 EVALS = scripts/evals.sh
 
-.PHONY: extract-batch
+.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup
 
 # 批量抽取（可断点续跑）：
 #   make extract-batch SET=200 VERSION=ref ROUTE=buyback [CONCURRENCY=4] [THINKING=1] [DICT=版本]
@@ -19,3 +19,30 @@ extract-batch:
 	    $(if $(RESUME),--resume "$(RESUME)",--set "$(SET)" --prompt-version "$(VERSION)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)") \
 	    $(if $(THINKING),--thinking) $(if $(DICT),--dict-version "$(DICT)") $(if $(SAVE),--save) \
 	    $(if $(DRY),--dry-run) $(if $(PILOT),--pilot "$(PILOT)") $(if $(MAX_COST),--max-cost "$(MAX_COST)")
+
+EVALS_RUN = DB_PORT="$(DB_PORT)" GATEWAY_ENV="$(GATEWAY_ENV)" $(EVALS)
+
+# 一键测基线：选提示词版本和路由，金标加日常银标各跑一遍，出成绩单并登记效果数字。
+#   make eval VERSION=v1 [ROUTE=buyback] [THINKING=1] [FRESH=1] [LESSON=3]
+# 同一版已经跑过的接着用（不重复花钱）；FRESH=1 重新真跑一遍，用来量两遍之间的波动。
+LESSON ?= 3
+eval:
+	@$(EVALS_RUN) eval --prompt-version "$(VERSION)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)" \
+	    --lesson "$(LESSON)" $(if $(THINKING),--thinking) $(if $(FRESH),--fresh)
+
+# 第 3 课课前批处理（会真调模型，可断点续跑）：分层抽 20 份金标、用参考版提示词预填、
+# 排银标候选池、两家模型各抽一遍凑银标。
+#   make lesson-03-prepare [TARGET=200] [MAX_CANDIDATES=800] [SEED=20261211] [BEFORE=2026-07-01]
+#   make lesson-03-prepare DRY=1        只抽样、估费用，不调模型
+TARGET ?= 200
+lesson-03-prepare:
+	@$(EVALS_RUN) prepare-03 --target "$(TARGET)" --concurrency "$(CONCURRENCY)" \
+	    $(if $(SEED),--seed "$(SEED)") $(if $(BEFORE),--before "$(BEFORE)") \
+	    $(if $(MAX_CANDIDATES),--max-candidates "$(MAX_CANDIDATES)") $(if $(POOL),--pool-size "$(POOL)") \
+	    $(if $(PREFILL_ROUTE),--prefill-route "$(PREFILL_ROUTE)") $(if $(MAIN_ROUTE),--main-route "$(MAIN_ROUTE)") \
+	    $(if $(SECOND_ROUTE),--second-route "$(SECOND_ROUTE)") $(if $(DRY),--dry-run)
+
+# 第 3 课装靶子（不调模型）：在金标预填里埋错例。埋过就不再埋。
+#   make lesson-03-setup [TRAPS=8] [SEED=20261211]
+lesson-03-setup:
+	@$(EVALS_RUN) setup-03 $(if $(TRAPS),--traps "$(TRAPS)") $(if $(SEED),--seed "$(SEED)")

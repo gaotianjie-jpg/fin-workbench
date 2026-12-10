@@ -69,18 +69,32 @@ class DatabaseCase(TestCase):
     def as_app(self):
         self.conn.execute("SET LOCAL ROLE fw_app")
 
-    def announcements(self, count, title="关于回购公司股份的进展公告"):
-        """造几份虚构公司的回购公告，返回编号列表。"""
+    def clean_evals(self):
+        """把库里已有的评测数据挪开（开发库里常有真跑出来的），事务回滚后原样回来。"""
+        self.conn.execute("RESET ROLE")
+        tables = [row["tablename"] for row in self.conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'eval\\_%'")]
+        for table in tables:
+            self.conn.execute(f"ALTER TABLE public.{table} DISABLE TRIGGER USER")
+        self.conn.execute("TRUNCATE " + ", ".join(f"public.{table}" for table in tables) + " CASCADE")
+        for table in tables:
+            self.conn.execute(f"ALTER TABLE public.{table} ENABLE TRIGGER USER")
+
+    def announcements(self, count, title="关于回购公司股份的进展公告", day="2001-06-04"):
+        """造几份虚构公司的回购公告，返回编号列表。日期放在 2001 年，和库里的真公告隔开。"""
         ids = []
         self.conn.execute("RESET ROLE")
-        for index in range(count):
-            announcement_id = f"t{self.tag}{index:03d}"
+        self.serial = getattr(self, "serial", 0)
+        for _ in range(count):
+            self.serial += 1
+            announcement_id = f"t{self.tag}{self.serial:03d}"
             self.conn.execute("""
                 INSERT INTO raw_announcements (announcement_id, security_code, security_name, exchange,
                     title, topic, official_url, local_path, sha256, announcement_time_ms, announced_at,
                     available_at)
                 VALUES (%s, '000000.SZ', '虚构公司', 'SZ', %s, 'share_buyback', 'https://example.invalid/x',
-                    'x.pdf', %s, 1717400000000, '2024-06-03 16:00+08', '2024-06-04 09:00+08')
-            """, (announcement_id, title, uuid4().hex * 2))
+                    'x.pdf', %s, 991640000000, %s::date + time '16:00' AT TIME ZONE 'Asia/Shanghai',
+                    %s::date + interval '1 day 9 hours')
+            """, (announcement_id, title, uuid4().hex * 2, day, day))
             ids.append(announcement_id)
         return ids
