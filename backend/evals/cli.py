@@ -135,7 +135,7 @@ def print_silver(stats):
           f"两家都核对全过 {stats['both_verified']} 份 → 逐字段一致 {stats['agreed_count']} 份，"
           f"通过率 {percent(stats['pass_rate'])}")
     print(f"  入库银标 {stats['silver_total']} 份：日常 {stats['daily']}，留出 {stats['holdout']}；"
-          f"两次运行合计 {money(stats['cost_usd'])}")
+          f"两次运行合计 {money(stats['cost_usd'])}（{stats['cost_known']}/{stats['cost_calls']} 次调用有费用数据）")
     worst = sorted(stats["differs"], key=lambda item: -item["count"])[:3]
     print("  两家都过了核对却不一致，最常见在：" + "、".join(f"{i['label']} {i['count']} 次" for i in worst))
 

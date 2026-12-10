@@ -7,7 +7,7 @@ import json
 from datetime import date
 from unittest.mock import patch
 
-import backend.evals as evals
+from backend import evals
 from backend.common import effects
 from backend.evals import cards, gold, runner, samples, scoring, silver, strata
 from tests.evals_support import DatabaseCase, cells, result

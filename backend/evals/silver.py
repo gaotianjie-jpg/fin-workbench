@@ -158,14 +158,16 @@ def stats(conn=None):
         pool = c.execute("SELECT count(*) AS n FROM eval_set_items WHERE set_name = %s",
                          (samples.POOL,)).fetchone()["n"]
         cost = c.execute("""
-            SELECT coalesce(sum(cost_usd), 0) AS total FROM eval_run_items
-            WHERE run_id = ANY(%s)
-        """, ([run["id"] for run in (main, second) if run],)).fetchone()["total"]
+            SELECT coalesce(sum(cost_usd), 0) AS total, count(cost_usd) AS known,
+                   count(*) FILTER (WHERE status = 'ok') AS calls
+            FROM eval_run_items WHERE run_id = ANY(%s)
+        """, ([run["id"] for run in (main, second) if run],)).fetchone()
     state.pop("agreed")
     state["pending"] = len(state["pending"])
     return {
         **state, "pool": pool, "daily": splits.get("daily", 0), "holdout": splits.get("holdout", 0),
-        "silver_total": sum(splits.values()), "strata": strata_rows, "cost_usd": cost,
+        "silver_total": sum(splits.values()), "strata": strata_rows, "cost_usd": cost["total"],
+        "cost_known": cost["known"], "cost_calls": cost["calls"],
         "main_route": main and main["route"], "second_route": second and second["route"],
         "prompt_version": main and main["prompt_version"],
         "main_run": main and main["id"], "second_run": second and second["id"],

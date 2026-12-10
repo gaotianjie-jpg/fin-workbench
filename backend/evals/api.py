@@ -32,6 +32,16 @@ def _guard(call):
         raise HTTPException(422, str(exc)) from exc
 
 
+def _visible(announcement_id, ctx):
+    """回放时还看不到的公告，和不存在的一样回 404（金标、银标页面会带出公告内容）。"""
+    with db.session(ctx) as conn:
+        found = conn.execute(
+            "SELECT 1 FROM raw_announcements WHERE announcement_id = %s AND available_at <= app_as_of()",
+            (announcement_id,)).fetchone()
+    if not found:
+        raise HTTPException(404, "找不到这份公告")
+
+
 class Target(BaseModel):
     """测哪一版：提示词版本、路由、开不开思考。"""
 
@@ -103,12 +113,14 @@ def gold_finish():
 
 
 @router.get("/gold/{announcement_id}")
-def gold_doc(announcement_id: str):
+def gold_doc(announcement_id: str, ctx: Context):
+    _visible(announcement_id, ctx)
     return _guard(lambda: gold.doc(announcement_id))
 
 
 @router.get("/gold/{announcement_id}/locate")
-def gold_locate(announcement_id: str, q: str = Query(min_length=1, max_length=500)):
+def gold_locate(announcement_id: str, ctx: Context, q: str = Query(min_length=1, max_length=500)):
+    _visible(announcement_id, ctx)
     return {"items": _guard(lambda: gold.locate(announcement_id, q))}
 
 
@@ -159,7 +171,8 @@ def spot_finish(batch_id: int):
 
 
 @router.get("/silver/spot/{batch_id}/{announcement_id}")
-def spot_doc(batch_id: int, announcement_id: str):
+def spot_doc(batch_id: int, announcement_id: str, ctx: Context):
+    _visible(announcement_id, ctx)
     return _guard(lambda: silver.spot_doc(batch_id, announcement_id))
 
 

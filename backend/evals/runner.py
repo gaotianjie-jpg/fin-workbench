@@ -10,6 +10,7 @@
 import inspect
 import logging
 import random
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -195,7 +196,8 @@ def _detail(announcement_id, evidence):
         if not isinstance(cell, dict) or not isinstance(cell.get("value"), str):
             continue
         value, quote = _squeeze(cell["value"]), _squeeze(cell.get("quote") or "")
-        info = {"in_doc": bool(value) and value in whole}
+        # 前面紧挨着数字、小数点或千分位逗号的不算：“25亿元”出现在“1.25亿元”里不等于原文有这个数。
+        info = {"in_doc": bool(value) and re.search(r"(?<![0-9.,，])" + re.escape(value), whole) is not None}
         if quote and not cell.get("verified"):
             found = [index + 1 for index, page in enumerate(squeezed) if quote in page]
             info["quote_pages"] = found[:5]

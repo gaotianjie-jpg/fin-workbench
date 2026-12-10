@@ -1,6 +1,7 @@
 """打分和归类的离线测试：分层规则、取值归一化、F1 的算法、每种错归到哪一类、埋错例。"""
 
 from decimal import Decimal
+from typing import ClassVar
 from unittest import TestCase
 
 from backend.buyback import FIELDS
@@ -37,7 +38,7 @@ class StrataTests(TestCase):
 
 class NormalizeTests(TestCase):
     def test_money_compares_in_yuan_whatever_the_unit_or_layout(self):
-        self.assertEqual(normalize("amount_upper", cell("6,000万元")), Decimal("60000000"))
+        self.assertEqual(normalize("amount_upper", cell("6,000万元")), Decimal(60000000))
         self.assertEqual(normalize("amount_upper", cell("0.6 亿元")), normalize("amount_upper", cell("6,000万\n元")))
         self.assertEqual(normalize("price_cap", cell("26.35 元/股")), Decimal("26.35"))
         self.assertIsInstance(normalize("amount_upper", cell("1,870 万")), Invalid)
@@ -141,7 +142,7 @@ class ScoreTests(TestCase):
 
 
 class TrapTests(TestCase):
-    fields = {**dict.fromkeys(FIELDS), "stage": {"value": "进展", "page": 1, "quote": "关于回购股份的进展公告"},
+    fields: ClassVar = {**dict.fromkeys(FIELDS), "stage": {"value": "进展", "page": 1, "quote": "关于回购股份的进展公告"},
               "amount_lower": {"value": "3,000 万元", "page": 1, "quote": "不低于 3,000 万元"},
               "amount_upper": {"value": "6,000 万元", "page": 1, "quote": "不超过 6,000 万元"},
               "price_cap": {"value": "10元/股", "page": 2, "quote": "回购价格不超过 10元/股"}}

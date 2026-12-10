@@ -25,7 +25,7 @@ export default async function Page() {
         <Stat label="逐字段一致（银标）" value={stats.agreed_count} unit="份" tone="good" />
         <Stat label="通过率" value={percent(stats.pass_rate)} hint="银标份数 ÷ 送抽份数" />
         <Stat label="日常 / 留出" value={`${stats.daily} / ${stats.holdout}`} hint="留出那份平时不看，打版本号前跑一次" />
-        <Stat label="生成花费" value={formatUsd(stats.cost_usd)} />
+        <Stat label="生成花费" value={formatUsd(stats.cost_usd)} hint={`${stats.cost_known} / ${stats.cost_calls} 次调用有费用数据`} />
       </StatGrid>
       <p className="plain-note">银标有三个天生的偏差：只留下两家都觉得好抽的公告，偏容易；主力模型参与了出题，考它自己占便宜；
         两家一起错的格会罚改对了的新版本。所以银标只看变化方向，对外效果以金标为准。</p>

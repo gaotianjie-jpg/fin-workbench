@@ -9,7 +9,7 @@
 from alembic import op
 
 revision = "102_evals"
-down_revision = "0006_common"
+down_revision = "0007_common_fix"
 branch_labels = None
 depends_on = None
 
