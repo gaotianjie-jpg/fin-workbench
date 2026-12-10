@@ -116,9 +116,11 @@ def alert_fire(body: AlertIn):
 
 
 @router.get("/alerts")
-def alert_list(active: bool = False, after_id: int = Query(0, ge=0),
+def alert_list(active: bool = False, after_id: int | None = Query(None, ge=0),
                limit: int = Query(50, ge=1, le=500)):
-    return {"items": alerts.read(active=active, after_id=after_id, limit=limit)}
+    # 带了 after_id 就是在轮询新告警：从游标之后按编号从小到大给，一条不跳；不带是看列表，新的在前。
+    return {"items": alerts.read(active=active, after_id=after_id or 0, limit=limit,
+                                 oldest_first=after_id is not None)}
 
 
 @router.post("/alerts/{alert_id}/ack")

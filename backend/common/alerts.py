@@ -31,29 +31,35 @@ def fire(level, source, title, *, detail=None, dedup_key=None, conn=None):
         raise ValueError("level 只能是 info、warning、critical")
 
     def work(c):
-        if dedup_key:
-            existing = c.execute(f"""
-                SELECT {COLUMNS} FROM alerts a LEFT JOIN alert_acks k ON k.alert_id = a.id
-                WHERE a.dedup_key = %s AND k.alert_id IS NULL ORDER BY a.id DESC LIMIT 1
-            """, (dedup_key,)).fetchone()
-            if existing:
-                return {**existing, "created": False}
+        # 去重由数据库把关（迁移 0007 的触发器）：同一个 key 的插入排队进行，
+        # 还有没确认的同 key 告警时这次插入被跳过、不返回行，并发也插不出两条。
         row = c.execute("""
             INSERT INTO alerts (level, source, title, detail, dedup_key)
             VALUES (%s, %s, %s, %s, %s)
             RETURNING id, level, source, title, detail, dedup_key, created_at
-        """, (level, source, title, detail, dedup_key)).fetchone()
-        return {**row, "acked_at": None, "acked_by": None, "ack_note": None, "created": True}
+        """, (level, source, title, detail, dedup_key or None)).fetchone()
+        if row:
+            return {**row, "acked_at": None, "acked_by": None, "ack_note": None, "created": True}
+        existing = c.execute(f"""
+            SELECT {COLUMNS} FROM alerts a LEFT JOIN alert_acks k ON k.alert_id = a.id
+            WHERE a.dedup_key = %s AND k.alert_id IS NULL ORDER BY a.id DESC LIMIT 1
+        """, (dedup_key,)).fetchone()
+        return {**existing, "created": False}
 
     return _run(conn, work)
 
 
-def read(*, active=False, after_id=0, limit=50, conn=None):
-    """告警列表，新的在前。active=True 只要没确认的；after_id 只要编号更大的（轮询用）。"""
+def read(*, active=False, after_id=0, limit=50, oldest_first=False, conn=None):
+    """告警列表，缺省新的在前。active=True 只要没确认的；after_id 只要编号更大的。
+
+    轮询取新告警要传 oldest_first=True：从游标之后按编号从小到大取，取满一页就拿最后一条的
+    编号当新游标接着取，这样积压再多也不会跳过哪一条。
+    """
     condition = "a.id > %s" + (" AND k.alert_id IS NULL" if active else "")
+    order = "ASC" if oldest_first else "DESC"
     return _run(conn, lambda c: c.execute(f"""
         SELECT {COLUMNS} FROM alerts a LEFT JOIN alert_acks k ON k.alert_id = a.id
-        WHERE {condition} ORDER BY a.id DESC LIMIT %s
+        WHERE {condition} ORDER BY a.id {order} LIMIT %s
     """, (after_id, limit)).fetchall())
 
 

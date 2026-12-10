@@ -42,11 +42,17 @@ def notify(alert):
 
 
 def poll(backend, last_id, send=notify, read=fetch):
-    """问一次，把编号大于 last_id 的告警按从旧到新弹出，返回新的 last_id。"""
-    for alert in sorted(read(backend, last_id), key=lambda item: item["id"]):
-        send(alert)
-        last_id = max(last_id, alert["id"])
-    return last_id
+    """把编号大于 last_id 的未确认告警按从旧到新全部弹出，返回新的 last_id。
+
+    后端每次从游标之后按编号从小到大给一页；一页一页取到空为止，积压再多也不跳过。
+    """
+    while True:
+        page = sorted(read(backend, last_id), key=lambda item: item["id"])
+        if not page:
+            return last_id
+        for alert in page:
+            send(alert)
+            last_id = max(last_id, alert["id"])
 
 
 def main():
@@ -66,7 +72,7 @@ def main():
     last_id = 0
     if options.skip_existing:
         try:
-            last_id = max((item["id"] for item in fetch(options.backend, 0)), default=0)
+            last_id = poll(options.backend, 0, send=lambda alert: None)
         except (URLError, OSError, ValueError, KeyError):
             pass
     while True:

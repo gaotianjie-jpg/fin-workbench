@@ -18,9 +18,14 @@ up)
     docker exec -i -e APP_DB_PASSWORD="$pw" -e ANALYST_DB_PASSWORD="$pw" \
         -e LITELLM_DB_PASSWORD="$pw" -e PHOENIX_DB_PASSWORD="$pw" "$name" \
         psql -X -q -h 127.0.0.1 -U fw_owner -d workbench < "$repo/infra/postgres/01-databases.sql" >/dev/null
-    (cd "$repo" && MIGRATION_DATABASE_URL="postgresql+psycopg://fw_owner@127.0.0.1:$port/workbench" \
-        uv run --locked alembic upgrade head >/dev/null 2>&1) || (cd "$repo" && \
-        MIGRATION_DATABASE_URL="postgresql+psycopg://fw_owner@127.0.0.1:$port/workbench" uv run alembic upgrade heads)
+    # 和正式启动、CI 一样只认一个头。多个头在这里就要暴露出来，不能等合并时才发现。
+    export MIGRATION_DATABASE_URL="postgresql+psycopg://fw_owner@127.0.0.1:$port/workbench"
+    if [ "$(cd "$repo" && uv run alembic heads 2>/dev/null | grep -c '(head)')" -gt 1 ]; then
+        echo "迁移有多个头，先把 down_revision 接成一条链：" >&2
+        (cd "$repo" && uv run alembic heads) >&2
+        exit 1
+    fi
+    (cd "$repo" && uv run alembic upgrade head >/dev/null) || { echo "迁移失败，见上面的报错。" >&2; exit 1; }
     echo "WORKBENCH_TEST_DATABASE_URL=postgresql://fw_owner@127.0.0.1:$port/workbench"
     echo "DATABASE_URL=postgresql://fw_app@127.0.0.1:$port/workbench"
     echo "ANALYST_DATABASE_URL=postgresql://ro_analyst@127.0.0.1:$port/workbench"

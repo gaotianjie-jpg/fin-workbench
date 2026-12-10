@@ -26,6 +26,8 @@ async def trace_request(request: Request, call_next):
     request.state.trace_id = incoming if TRACE_ID.fullmatch(incoming) else uuid.uuid4().hex
     response = await call_next(request)
     response.headers[TRACE_HEADER] = request.state.trace_id
+    # 几乎所有响应都随岗位或回放时点变，而这两样在请求头里、不在地址里：一律不许缓存。
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 

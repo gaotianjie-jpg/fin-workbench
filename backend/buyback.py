@@ -1,5 +1,6 @@
 """回购抽取 v1 的字段字典、原句核对和金额换算。"""
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -84,6 +85,39 @@ class Checked:
             self.evidence[name] = {**shown, "verified": False, "reason": reason}
 
 
+NUMERIC_FIELDS = ("first_plan_date", *MONEY_FIELDS)
+# 数字内部（数字、小数点、千分位逗号之间）夹着空白：分不清是一个数还是两个。
+SPLIT_NUMBER = re.compile(r"[0-9.,，]\s+[0-9.,，]")
+
+
+def _previous(text, index):
+    """index 左边第一个非空白字符的位置；没有返回 -1。"""
+    index -= 1
+    while index >= 0 and text[index].isspace():
+        index -= 1
+    return index
+
+
+def _stands_alone(text, start, end):
+    """text[start:end] 是不是一个完整的数：忽略空白后，左边不能紧挨着数字、小数点、正负号，
+    也不能是“数字加千分位逗号”；右边不能紧挨着数字。
+
+    版面抽出的文字里，“1. 25亿元”可能就是 1.25 亿元，只看字面会把“25亿元”当成完整金额。
+    """
+    left = _previous(text, start)
+    if left >= 0:
+        if text[left] in "0123456789.+负－-":
+            return False
+        if text[left] in ",，":
+            before = _previous(text, left)
+            if before >= 0 and text[before].isdigit():
+                return False
+    right = end
+    while right < len(text) and text[right].isspace():
+        right += 1
+    return not (text[end - 1].isdigit() and right < len(text) and text[right].isdigit())
+
+
 def _evidence_problem(pages, name, item):
     """核对一个已填写字段的证据，返回不通过的原因；通过返回 None。"""
     if not isinstance(item, dict) or set(item) != {"value", "page", "quote"}:
@@ -93,15 +127,36 @@ def _evidence_problem(pages, name, item):
         return f"{name} 的原句未在指定页找到"
     if not isinstance(raw, str) or not raw.strip() or raw not in quote:
         return f"{name} 的字段值未逐字出现在原句中"
-    if name in MONEY_FIELDS:
+    if name in NUMERIC_FIELDS:
+        kind = "金额" if name in MONEY_FIELDS else "日期"
+        if SPLIT_NUMBER.search(raw):
+            return f"{name} 的数字被空白隔开，无法确认是不是同一个数"
         # 引文开头也有可能截掉数字，例如把“11万元”的后缀抄成“1万元”。
-        boundary = r"(?<![0-9.+负－-])(?<![0-9][,，])"
-        number = re.compile(boundary + re.escape(raw))
         text = pages[page - 1]
-        occurrences = re.finditer(re.escape(quote), text)
-        if not any(number.search(text, q.start(), q.end()) for q in occurrences):
-            return f"{name} 不是原文中的完整金额"
+        alone = any(
+            _stands_alone(text, q.start() + v.start(), q.start() + v.end())
+            for q in re.finditer(re.escape(quote), text)
+            for v in re.finditer(re.escape(raw), quote)
+        )
+        if not alone:
+            return f"{name} 不是原文中的完整{kind}"
     return None
+
+
+def _text(value):
+    """模型把值写成对象、数组、数字时，转成能直接展示的文字。"""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)[:300]
+
+
+def _shown(item):
+    """没通过核对的证据也要能原样展示：只留值、页码、原句三样，形状不对的转成文字。"""
+    if not isinstance(item, dict):
+        return {"value": _text(item), "page": None, "quote": None}
+    page = item.get("page")
+    return {"value": _text(item.get("value")), "page": page if type(page) is int else None,
+            "quote": _text(item.get("quote"))}
 
 
 def check_extraction(pages, response) -> Checked:
@@ -117,7 +172,7 @@ def check_extraction(pages, response) -> Checked:
         item = response.get(name)
         if item is None:
             continue
-        checked.evidence[name] = item if isinstance(item, dict) else {"value": item}
+        checked.evidence[name] = _shown(item)
         problem = _evidence_problem(pages, name, item)
         if problem:
             checked.fail(problem, name)

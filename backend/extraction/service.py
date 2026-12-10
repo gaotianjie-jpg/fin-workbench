@@ -26,6 +26,9 @@ INSERT = """
             %(price_cap)s, %(repurchased_amount)s, %(prompt_version)s, %(model)s, %(evidence)s)
     ON CONFLICT DO NOTHING RETURNING id
 """
+# 应用账号不能直接读事件表，库里已有的那一行通过这个函数取（迁移 0007）。
+STORED = "SELECT * FROM fn_buyback_event_stored(%s, %s, %s)"
+NO_MODEL = "网关没有返回实际模型，结果没有入库"
 
 
 class ExtractionUnavailable(Exception):
@@ -42,7 +45,7 @@ class ExtractionResult:
     announcement_id: str
     prompt_version: str
     route: str
-    model: str | None  # 网关实际转给的模型
+    model: str | None  # 网关实际转给的模型；网关没说就是 None，不拿路由名顶替
     verified: bool  # 全部字段核对通过
     raw_verified: bool  # 不做对齐、按模型原样核对是否全过
     values: dict  # 换算后的值：金额是 Decimal（元），日期是 date，文本是原文
@@ -62,18 +65,14 @@ class ExtractionResult:
     total_ms: int = 0
     trace_id: str | None = None
     raw: dict | None = None  # 模型返回的原样 JSON
+    # 同一公告、提示词版本、模型此前已入库、这次没有写入时，库里那一行的内容：
+    # {"id", "fields"（换算后的值）, "evidence", "differs"（和本次抽取值不一样的字段名）}
+    stored: dict | None = None
+    save_error: str | None = None  # 要求入库、核对也过了，却没法入库的原因
 
     def rendered(self):
-        """给接口用的字段值：金额转成不带科学计数的字符串，日期转成 ISO。"""
-        shown = {}
-        for name in FIELDS:
-            value = self.values.get(name)
-            if isinstance(value, Decimal):
-                value = format(value, "f")
-            elif isinstance(value, date):
-                value = value.isoformat()
-            shown[name] = value
-        return shown
+        """给接口用的字段值（本次抽取值）：金额转成不带科学计数的字符串，日期转成 ISO。"""
+        return _rendered(self.values)
 
     def as_dict(self):
         return {
@@ -83,6 +82,7 @@ class ExtractionResult:
             "evidence": self.evidence, "verified": self.verified,
             "raw_verified": self.raw_verified, "problems": self.problems,
             "errors": self.errors, "aligned": self.aligned, "trace_id": self.trace_id,
+            "stored": self.stored, "save_error": self.save_error,
             "usage": {
                 "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
                 "reasoning_tokens": self.reasoning_tokens,
@@ -90,6 +90,18 @@ class ExtractionResult:
                 "ttft_ms": self.ttft_ms, "total_ms": self.total_ms,
             },
         }
+
+
+def _rendered(values):
+    shown = {}
+    for name in FIELDS:
+        value = values.get(name)
+        if isinstance(value, Decimal):
+            value = format(value, "f")
+        elif isinstance(value, date):
+            value = value.isoformat()
+        shown[name] = value
+    return shown
 
 
 def default_route():
@@ -117,8 +129,12 @@ def build_messages(prompt, pages):
 
 def extract_announcement(announcement_id, *, prompt_version="v1", route=None, save=True,
                          trace_id=None, purpose="extract", thinking=False, temperature=None,
-                         stream=False, timeout=llm.DEFAULT_TIMEOUT, align=True) -> ExtractionResult:
+                         stream=False, timeout=llm.DEFAULT_TIMEOUT, align=True,
+                         as_of=None) -> ExtractionResult:
     """抽一份回购公告。
+
+    as_of 是回放时点（带时区的时刻）：给了就只认当时已经可用的公告，还看不到的按找不到处理；
+    缺省不限制，批处理用。HTTP 接口会把请求的回放时点传进来。
 
     核对不通过也返回结果（verified=False，problems 里是原因），不抛异常。
     save=True 时核对全过的才入库；同一公告、提示词版本、模型只入库一次。
@@ -127,8 +143,10 @@ def extract_announcement(announcement_id, *, prompt_version="v1", route=None, sa
     开始不了抛 ExtractionUnavailable；调模型失败抛 llm.LLMError。
     """
     item = load_announcement(announcement_id)
-    if item is None:
-        raise ExtractionUnavailable(404, "找不到这份公告")
+    if item is None or (as_of is not None and item["available_at"] > as_of):
+        # 回放时"还看不到"和"不存在"给同一个答复，不泄露这份公告将来会有。
+        raise ExtractionUnavailable(
+            404, "找不到这份公告" + ("，或回放时点还看不到它" if as_of is not None else ""))
     if item["topic"] != "share_buyback":
         raise ExtractionUnavailable(422, "这份公告未进入回购主题")
     if item["code_needs_review"]:
@@ -167,7 +185,7 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
         checked.evidence[name]["aligned"] = True
     result = ExtractionResult(
         announcement_id=announcement_id, prompt_version=prompt_version, route=route,
-        model=answer.model or route, verified=checked.passed, raw_verified=raw_verified,
+        model=answer.model, verified=checked.passed, raw_verified=raw_verified,
         values=checked.values,
         evidence=checked.evidence, problems=checked.problems, errors=checked.errors,
         reasons=checked.reasons, aligned=sorted(changed), saved=save, input_tokens=answer.input_tokens,
@@ -175,7 +193,10 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
         cost_usd=answer.cost_usd, ttft_ms=answer.ttft_ms, total_ms=answer.total_ms,
         trace_id=answer.trace_id, raw=answer.data if isinstance(answer.data, dict) else None,
     )
-    if save and checked.passed:
+    if save and checked.passed and not result.model:
+        # "哪款模型抽的"是事件表的关键信息，拿不到就不入库，也不拿路由名顶替。
+        result.save_error = NO_MODEL
+    elif save and checked.passed:
         if security_code is None:
             raise ValueError("入库需要 security_code")
         record = {
@@ -185,7 +206,14 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
         }
         with db.connect() as conn:
             row = conn.execute(INSERT, record).fetchone()
-        # 同一公告、提示词版本和模型的重复运行不会覆盖入库值。
+            # 同一公告、提示词版本和模型的重复运行不会覆盖入库值；把库里那一行读出来另外给。
+            existing = None if row else conn.execute(
+                STORED, (announcement_id, prompt_version, result.model)).fetchone()
         result.inserted = row is not None
         result.inserted_id = row["id"] if row else None
+        if existing:
+            result.stored = {
+                "id": existing["id"], "fields": _rendered(existing), "evidence": existing["evidence"],
+                "differs": [name for name in FIELDS if existing.get(name) != checked.values[name]],
+            }
     return result

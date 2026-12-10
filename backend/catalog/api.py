@@ -121,7 +121,8 @@ def announcement_pdf(announcement_id: str, ctx: Context):
 
     return StreamingResponse(chunks(), media_type="application/pdf", headers={
         "Content-Disposition": f'inline; filename="{item["sha256"]}.pdf"',
-        "Cache-Control": "private, max-age=3600",
+        # 这份原件在别的回放时点可能还不该给，浏览器不许留着复用。
+        "Cache-Control": "no-store",
     })
 
 
