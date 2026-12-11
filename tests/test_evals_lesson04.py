@@ -3,7 +3,7 @@
 from datetime import date
 from unittest.mock import patch
 
-from backend.common import effects, feedback, llm
+from backend.common import effects, feedback, llm, prompts
 from backend.evals import checks, gold, runner, samples, scoring, variants
 from tests.evals_support import DatabaseCase, cells, result
 
@@ -27,6 +27,9 @@ class Lesson04Tests(DatabaseCase):
         self.clean_evals()
         self.ids = self.announcements(12)
         self.as_app()
+        # 用这次测试专有的提示词版本：库里别人存过的改写稿不会被碰上。
+        self.version = f"t{self.tag}"
+        prompts.save("buyback_extract", "测试用的提示词，输出 JSON", version=self.version, conn=self.conn)
         samples.draw_pool(size=100, seed=1, before=BEFORE, conn=self.conn)
         for patcher in (patch.object(runner, "_detail", return_value={}),
                         patch.object(checks, "judge_doc", side_effect=lenient),
@@ -52,7 +55,7 @@ class Lesson04Tests(DatabaseCase):
         self.bodies = []
         self.batch_ids = checks.pick_new(size, self.conn)
         with patch.object(runner, "_extract", side_effect=self.extract):
-            return checks.run_checks(prompt_version="ref", route="buyback", size=size, lesson=4)
+            return checks.run_checks(prompt_version=self.version, route="buyback", size=size, lesson=4)
 
     def test_levels_start_from_suggestions_and_every_save_is_a_new_version(self):
         first = scoring.read_levels(self.conn)
@@ -104,7 +107,7 @@ class Lesson04Tests(DatabaseCase):
     def test_reconcile_counts_misses_and_false_alarms_against_the_human(self):
         found = self.run_batch()
         first, second, third = self.batch_ids[:3]
-        context = {"eval_batch": str(found["batch_id"]), "prompt_version": "ref", "model": "示例模型"}
+        context = {"eval_batch": str(found["batch_id"]), "prompt_version": self.version, "model": "示例模型"}
 
         def judge(announcement_id, name, verdict, note=None):
             feedback.record(checks.FEEDBACK_TYPE, announcement_id, verdict, field=name, note=note,
