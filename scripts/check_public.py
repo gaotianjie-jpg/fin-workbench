@@ -2,11 +2,13 @@
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 MAX_SIZE = 5 * 1024 * 1024
+DUPLICATE = re.compile(r" [0-9]+(\.[^./]+)*$")
 DEFAULT_DENYLIST = Path.home() / ".config/fin-workbench/private-denylist.txt"
 
 
@@ -36,6 +38,9 @@ def review(staged, denylist):
         reason = None
         if any(word in name.casefold() for word in names):
             reason = "路径含私有名单词条"
+        elif DUPLICATE.search(path.name):
+            # 网盘同步冲突或访达复制留下的"名字 2.py"这类副本：删掉它，保留不带数字的那份。
+            reason = "同步冲突或复制产生的重复文件（文件名以空格加数字结尾），请删除"
         elif lower.endswith(".pdf"):
             reason = "公告 PDF 原件"
         elif lower == "private-denylist.txt" or (

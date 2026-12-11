@@ -52,3 +52,16 @@ class PublicFilesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         for filename in ("fake.PdF", "renamed.txt", "large.bin"):
             self.assertIn(filename, result.stderr)
+
+
+def test_duplicate_copies_are_rejected_by_name():
+    """网盘同步冲突留下的“名字 2.py”曾被整批提交进仓库，这里按文件名拦。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_public", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for name in ("__init__ 2.py", "Dockerfile 2", "uv 3.lock", ".env 2.example", "x 12.tar.gz"):
+        assert module.DUPLICATE.search(name), name
+    for name in ("__init__.py", "第 0 课.md", "0008_common_fix2.py", "v1.md", "lesson 2 notes.md"):
+        assert not module.DUPLICATE.search(name), name

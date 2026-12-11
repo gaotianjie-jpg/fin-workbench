@@ -1,5 +1,0 @@
-# 只有一次性迁移进程接收建表账号。
-services:
-  backend:
-    environment:
-      MIGRATION_DATABASE_URL: postgresql+psycopg://fw_owner:${POSTGRES_PASSWORD:?请配置数据库密码}@postgres:5432/workbench
