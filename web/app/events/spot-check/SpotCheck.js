@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Card, DataTable, ErrorNote, Field, PdfPanel, Stat, StatGrid, Tag, Verdict } from "../../../components/ui";
 import { api } from "../../../lib/client";
-import { FIELDS, MONEY } from "../../../lib/buyback";
+import { evidenceTarget, FIELDS, MONEY } from "../../../lib/buyback";
 import { formatMs, formatNumber, formatTime, formatUsd, plainText } from "../../../lib/format";
 
 const ROUTES = [["buyback", "千问（主力）"], ["buyback-deepseek", "DeepSeek（第二家）"]];
@@ -129,7 +129,7 @@ export default function SpotCheck({ versions, bindings, recent, initialBatch }) 
           })}</ul>
           {run && run.status !== "ok" && <ErrorNote>这一份没抽成：{run.error}</ErrorNote>}
           {run?.status === "ok" && <DataTable columns={columns} rows={rows} rowKey="name" activeKey={field}
-            onRowClick={row => { if (Number.isInteger(row.evidence?.page)) { setField(row.name); setTarget({ page: row.evidence.page, quote: plainText(row.evidence.quote) || "" }); } }} />}
+            onRowClick={row => { const next = evidenceTarget(row.evidence); if (next) { setField(row.name); setTarget(next); } }} />}
         </Card>
       </div>
       <div className="split-right">

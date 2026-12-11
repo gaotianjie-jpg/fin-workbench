@@ -7,7 +7,7 @@ SELECT，只读账号只有 SELECT。
 from alembic import op
 
 revision = "101_gateway_extract"
-down_revision = "0007_common_fix"
+down_revision = "0008_common_fix2"
 branch_labels = None
 depends_on = None
 

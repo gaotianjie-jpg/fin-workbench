@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Card, DataTable, ErrorNote, Field, PdfPanel, Stat, StatGrid, Tag, Verdict } from "../../../components/ui";
 import { api } from "../../../lib/client";
-import { amountRange, FIELDS, formatYuan, MONEY } from "../../../lib/buyback";
+import { amountRange, evidenceTarget, FIELDS, formatYuan, MONEY } from "../../../lib/buyback";
 import { formatDate, formatMs, formatNumber, formatUsd, plainText } from "../../../lib/format";
 
 const ROUTES = [["buyback", "千问（主力）"], ["buyback-deepseek", "DeepSeek（第二家）"]];
@@ -89,10 +89,8 @@ export default function Workbench({ announcementId, canExtract, versions, initia
         {result?.kept && <p className="card-note">下面是库里已有的抽取结果（事件行号 {result.kept.id} · 提示词 {result.prompt_version} · {result.model} · 字典 {result.dictionary_version}）。要重新抽，点上面的“抽取”。</p>}
         {result?.kept && <DataTable columns={columns.filter(column => column.key !== "stored")} rows={rows} rowKey="name" activeKey={field}
           onRowClick={row => {
-            if (Number.isInteger(row.evidence?.page)) {
-              setField(row.name);
-              setTarget({ page: row.evidence.page, quote: plainText(row.evidence.quote) || "" });
-            }
+            const next = evidenceTarget(row.evidence);
+            if (next) { setField(row.name); setTarget(next); }
           }} />}
         {result && !result.kept && <>
           <StatGrid>
@@ -108,10 +106,8 @@ export default function Workbench({ announcementId, canExtract, versions, initia
           {stored && differs.size === 0 && <p className="muted">这次抽出来的值和库里已有的一致。</p>}
           <DataTable columns={columns} rows={rows} rowKey="name" activeKey={field}
             onRowClick={row => {
-              if (Number.isInteger(row.evidence?.page)) {
-                setField(row.name);
-                setTarget({ ...row.evidence, value: plainText(row.evidence.value), quote: plainText(row.evidence.quote) || "" });
-              }
+              const next = evidenceTarget(row.evidence);
+              if (next) { setField(row.name); setTarget(next); }
             }} />
         </>}
       </Card>

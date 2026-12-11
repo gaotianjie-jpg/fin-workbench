@@ -25,6 +25,20 @@ export function amountRange(lower, upper) {
   return `${formatYuan(lower)} ～ ${formatYuan(upper)}`;
 }
 
+// 把一格的证据变成原件阅读器的定位目标。金额和日期的证据自带原句和值的位置；
+// 选项字段只有原句的位置（选项名不在原文里），整句都算要标出的部分。
+// 没有位置的旧证据退回按原句文字去找。没有页码返回 null。
+export function evidenceTarget(evidence) {
+  if (!evidence || typeof evidence !== "object" || !Number.isInteger(evidence.page)) return null;
+  const quote = typeof evidence.quote === "string" ? evidence.quote : "";
+  const { quote_start: qs, quote_end: qe, value_start: vs, value_end: ve } = evidence;
+  if (!Number.isSafeInteger(qs) || !Number.isSafeInteger(qe)) return { page: evidence.page, quote };
+  if (Number.isSafeInteger(vs) && Number.isSafeInteger(ve) && typeof evidence.value === "string") {
+    return { page: evidence.page, quote, value: evidence.value, quote_start: qs, quote_end: qe, value_start: vs, value_end: ve };
+  }
+  return { page: evidence.page, quote, value: quote, quote_start: qs, quote_end: qe, value_start: qs, value_end: qe };
+}
+
 export const kindLabel = field => KIND_LABELS[field?.kind] || "抄原文用词";
 
 // 字典是不是和另一版一模一样（比定义、类型、选项、单多选）。

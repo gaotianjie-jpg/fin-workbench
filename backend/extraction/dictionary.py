@@ -7,6 +7,8 @@
 选项版的核对规则：值必须在这版字典的选项里（多选的每一个都要在）；原句仍然必须逐字出现在
 所填的那一页；值不要求出现在原句里（选项名不一定是原文用词）。金额和日期不归字典管，
 照旧走 backend.buyback 的规则。入库时多选的值按选项先后用"；"连成一段文字。
+选项字段通过核对的证据带原句在页文字里的位置 quote_start、quote_end（口径和金额、日期的
+一样：相对该页原始文字，UTF-16 码元，含头不含尾）；值不在原文里，所以没有 value_start、value_end。
 
 哪版提示词配哪版字典记在 buyback_prompt_dictionary（只增，最新一行生效）。抽取时不指定字典，
 就用提示词配的那一版；没配过的按 v0。
@@ -20,10 +22,11 @@ from datetime import datetime
 import psycopg
 from psycopg.types.json import Jsonb
 
-from backend.buyback import FIELDS, TEXT_FIELDS, Checked, _shown, check_extraction, quote_matches
+from backend.buyback import FIELDS, TEXT_FIELDS, Checked, _shown, check_extraction
 from backend.common import db
+from backend.evidence import locate
 
-from .align import _find_all, _is_filler, _squeeze, align_response
+from .align import align_response
 
 SEPARATOR = "；"
 BASE = "v0"
@@ -228,23 +231,39 @@ def message_block(dictionary):
     }
 
 
-def _choice_problem(pages, name, item, choice, version):
-    """核对一个选项字段，返回（不通过的原因，规范后的选项列表）。"""
+def _locate_quote(pages, name, item, layout=False):
+    """在所填的那一页里找原句，返回带位置的 {page, quote, quote_start, quote_end}；找不到返回 None。
+
+    用的是底座定位证据的同一个函数（backend.evidence.locate）：把原句自己当作"值"交给它，
+    拿回原句在页文字里的原样写法和位置。layout=True 时容忍版面空白上的差异。
+    """
     if not isinstance(item, dict) or set(item) != {"value", "page", "quote"}:
-        return f"{name} 缺少字段值、页码或原句", None
-    if not quote_matches(pages, item["page"], item["quote"]):
-        return f"{name} 的原句未在指定页找到", None
+        return None
+    probe = {"value": item["quote"], "page": item["page"], "quote": item["quote"]}
+    found, _ = locate(pages, name, probe, None, layout)
+    if found is None:
+        return None
+    return {key: found[key] for key in ("page", "quote", "quote_start", "quote_end")}
+
+
+def _choice_problem(pages, name, item, choice, version):
+    """核对一个选项字段，返回（不通过的原因，规范后的选项列表，原句的位置）。"""
+    if not isinstance(item, dict) or set(item) != {"value", "page", "quote"}:
+        return f"{name} 缺少字段值、页码或原句", None, None
+    where = _locate_quote(pages, name, item)
+    if where is None:
+        return f"{name} 的原句未在指定页找到", None, None
     value = item["value"]
     picked = [value] if isinstance(value, str) else value
     if not isinstance(picked, list) or not picked or not all(isinstance(one, str) for one in picked):
-        return f"{name} 的值要填选项" + ("（可多选时填数组）" if choice["multiple"] else ""), None
+        return f"{name} 的值要填选项" + ("（可多选时填数组）" if choice["multiple"] else ""), None, None
     unknown = [one for one in picked if one not in choice["options"]]
     if unknown:
-        return f"{name} 的值“{unknown[0][:30]}”不在字典 {version} 的选项里", None
+        return f"{name} 的值“{unknown[0][:30]}”不在字典 {version} 的选项里", None, None
     picked = [option for option in choice["options"] if option in picked]
     if len(picked) > 1 and not choice["multiple"]:
-        return f"{name} 只能选一个选项", None
-    return None, picked
+        return f"{name} 只能选一个选项", None, None
+    return None, picked, where
 
 
 def check(pages, response, dictionary=None) -> Checked:
@@ -258,32 +277,15 @@ def check(pages, response, dictionary=None) -> Checked:
         item = response.get(name)
         if item is None:
             continue
-        problem, picked = _choice_problem(pages, name, item, choice, dictionary.version)
+        problem, picked, where = _choice_problem(pages, name, item, choice, dictionary.version)
         if problem:
             checked.evidence[name] = _shown(item)
             checked.fail(problem, name)
             continue
         checked.values[name] = SEPARATOR.join(picked)
-        checked.evidence[name] = {"value": picked if choice["multiple"] else picked[0],
-                                  "page": item["page"], "quote": item["quote"], "verified": True}
+        checked.evidence[name] = {"value": picked if choice["multiple"] else picked[0], **where,
+                                  "verified": True}
     return checked
-
-
-def _align_quote(pages, item):
-    """选项字段只对齐原句：忽略空白在那一页里找同一串字，找到就换成原文的写法。"""
-    if not isinstance(item, dict) or set(item) != {"value", "page", "quote"}:
-        return None
-    page, quote = item["page"], item["quote"]
-    if type(page) is not int or not 1 <= page <= len(pages) or not isinstance(quote, str):
-        return None
-    text = pages[page - 1]
-    squeezed, positions = _squeeze(text, _is_filler)
-    wanted = _squeeze(quote, _is_filler)[0]
-    if not wanted:
-        return None
-    for start, end in _find_all(squeezed, wanted):
-        return {**item, "quote": text[positions[start]:positions[end - 1] + 1]}
-    return None
 
 
 def align(pages, response, dictionary=None):
@@ -298,9 +300,10 @@ def align(pages, response, dictionary=None):
         if name not in response:
             continue
         item = aligned[name] = response[name]
-        if isinstance(item, dict) and not quote_matches(pages, item.get("page"), item.get("quote")):
-            fixed = _align_quote(pages, item)
+        if _locate_quote(pages, name, item) is None:
+            # 选项字段只对齐原句：容忍版面空白上的差异，换成页文字里的原样写法。
+            fixed = _locate_quote(pages, name, item, layout=True)
             if fixed is not None:
-                aligned[name] = fixed
+                aligned[name] = {"value": item["value"], "page": fixed["page"], "quote": fixed["quote"]}
                 changed.add(name)
     return aligned, changed

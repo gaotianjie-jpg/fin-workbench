@@ -38,6 +38,26 @@ class ChoiceCheckTests(unittest.TestCase):
         self.assertEqual((checked.values["stage"], checked.evidence["stage"]["value"]), ("进展", "进展"))
         self.assertEqual(checked.values["amount_upper"], Decimal(10000))
 
+    def test_choice_evidence_carries_the_quote_position_in_utf16_units(self):
+        # 原句前面放一个占两个 UTF-16 码元的字，位置要按码元数，网页才能直接切页文字。
+        page = "𠮷示例公司公告\n" + TITLE + "\n" + FUNDING
+        checked = dictionaries.check([page], answer(
+            stage={"value": "进展", "page": 1, "quote": TITLE},
+            funding_source={"value": ["自有资金"], "page": 1, "quote": "资金来源为公司 自有资金"}), OPTIONS)
+        units = page.encode("utf-16-le")
+        stage = checked.evidence["stage"]
+        self.assertEqual(units[2 * stage["quote_start"]:2 * stage["quote_end"]].decode("utf-16-le"), TITLE)
+        self.assertEqual(stage["quote_start"], page.index(TITLE) + 1)
+        self.assertNotIn("value_start", stage)
+        # 原句和页文字只差空白：不对齐就不过，对齐后给出页文字里的原样写法和它的位置。
+        self.assertEqual(checked.problems, {"funding_source": "funding_source 的原句未在指定页找到"})
+        aligned, changed = dictionaries.align([page], answer(
+            funding_source={"value": ["自有资金"], "page": 1, "quote": "资金来源为公司 自有资金"}), OPTIONS)
+        funding = dictionaries.check([page], aligned, OPTIONS).evidence["funding_source"]
+        self.assertEqual(changed, {"funding_source"})
+        self.assertEqual(funding["quote"], "资金来源为公司自有资金")
+        self.assertEqual(units[2 * funding["quote_start"]:2 * funding["quote_end"]].decode("utf-16-le"), funding["quote"])
+
     def test_value_outside_the_options_is_refused(self):
         checked = dictionaries.check(PAGES, answer(stage={"value": "实施中", "page": 1, "quote": TITLE}), OPTIONS)
         self.assertEqual(checked.problems, {"stage": "stage 的值“实施中”不在字典 ref-options 的选项里"})

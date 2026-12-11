@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { amountRange, assemblePrompt, dictionaryMarkdown, formatYuan, rulesDraft, sameSpec, specProblem } from "../lib/buyback.js";
+import { positionedQuote } from "../lib/textmatch.js";
+import { amountRange, assemblePrompt, evidenceTarget, dictionaryMarkdown, formatYuan, rulesDraft, sameSpec, specProblem } from "../lib/buyback.js";
 
 const spec = { fields: {
   first_plan_date: { label: "首次预案日", kind: "date", definition: "董事会审议通过日" },
@@ -49,4 +50,20 @@ test("规矩底稿带上字典里的定义，选项字段写明只能选", () =>
   assert.match(draft, /stage（阶段）：哪一步只能从用户消息给的选项里选一个/);
   assert.match(draft, /funding_source（资金来源）：钱从哪来只能从用户消息给的选项里选，可以多选/);
   assert.match(draft, /purpose（用途）：用来做什么$/m);
+});
+
+test("证据变成阅读器的定位目标：金额带值的位置，选项整句标出，旧证据退回按文字找", () => {
+  const page = "示例公司回购进展公告\n回购不超过1万元。";
+  const money = { value: "1万元", page: 1, quote: "回购不超过1万元。", quote_start: 11, quote_end: 20, value_start: 16, value_end: 19, verified: true };
+  assert.deepEqual(evidenceTarget(money), { page: 1, quote: money.quote, value: "1万元", quote_start: 11, quote_end: 20, value_start: 16, value_end: 19 });
+  const choice = { value: ["自有资金", "自筹资金"], page: 1, quote: "示例公司回购进展公告", quote_start: 0, quote_end: 10, verified: true };
+  const target = evidenceTarget(choice);
+  assert.deepEqual(target, { page: 1, quote: choice.quote, value: choice.quote, quote_start: 0, quote_end: 10, value_start: 0, value_end: 10 });
+  // 阅读器按位置高亮时会核对位置和文字对不对得上，两类目标都要过它那一关。
+  const items = ["示例公司回购进展公告", "回购不超过1万元。"];
+  assert.ok(positionedQuote(items, page, target));
+  assert.ok(positionedQuote(items, page, evidenceTarget(money)));
+  assert.deepEqual(evidenceTarget({ value: "进展", page: 2, quote: "进展公告" }), { page: 2, quote: "进展公告" });
+  assert.equal(evidenceTarget({ value: "x", page: null, quote: "y" }), null);
+  assert.equal(evidenceTarget(null), null);
 });
