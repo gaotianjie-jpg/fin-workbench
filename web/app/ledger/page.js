@@ -9,7 +9,7 @@ export default async function Page() {
   ]);
   const summary = feedback.summary;
   return <>
-    <PageHeader title="账本、评测和运维" note="预测账本和评测实验室从第 3 课起陆续上线；模型调用和判定汇总现在就能看。" />
+    <PageHeader title="账本、评测和运维" />
     <Card title="对 / 错判定汇总" note="采纳率 = 最新判定为“对”的对象字段数 ÷ 判定过的对象字段数。">
       <StatGrid>
         <Stat label="采纳率" value={summary?.adoption_rate == null ? null : formatNumber(summary.adoption_rate * 100, 1)} unit={summary?.adoption_rate == null ? "" : "%"} />

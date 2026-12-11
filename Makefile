@@ -66,13 +66,8 @@ verify-catalog:
 	if [ -n "$$START$$END" ]; then set -- "$$@" --start "$$START" --end "$$END"; fi; \
 	$(COMPOSE) exec -T backend python -m backend.catalog "$$@"
 
-# 备份从第 10 课开始。
-backup:
-	@echo '第 10 课加'; exit 1
-
-# 恢复从第 10 课开始。
-restore:
-	@echo '第 10 课加'; exit 1
+# 旧目标也只恢复到演练库。
+restore: restore-drill
 
 # 起一个开发用的一次性数据库并跑好迁移：make dev-db NAME=07 PORT=5507。
 # 再拷一份回购公告目录进来用 scripts/dev_db.sh seed <名字>，用完 scripts/dev_db.sh down <名字>。

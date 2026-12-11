@@ -169,3 +169,26 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .spot-list { list-style: none; margin: 0; padding: 0 } .spot-list li { border-bottom: 1px solid var(--line) }
 .spot-list button { display: block; width: 100%; text-align: left; font: inherit; padding: .45rem .6rem; border: 0; background: none; cursor: pointer; color: inherit }
 .spot-list li.active button { background: var(--accent-soft) }
+
+/* 第 7、8 课的口径、出处与查询结果。 */
+.lesson-facts { margin: .5rem 0 1rem }
+.lesson-facts > div { display: grid; grid-template-columns: 6rem 1fr; border-bottom: 1px solid var(--line); padding: .5rem .25rem; gap: .75rem }
+.lesson-facts dt { color: var(--muted) }
+.lesson-facts dd { margin: 0; overflow-wrap: anywhere }
+.lesson-actions { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: .75rem 0 }
+.lesson-bars { margin: 1rem 0 0 }
+.lesson-bars figcaption { font-size: .85rem; color: var(--muted) }
+.lesson-bars > div { display: grid; grid-template-columns: minmax(4rem, auto) minmax(4rem, 1fr) auto; gap: .8rem; align-items: center }
+.lesson-bar-track { height: .65rem; background: var(--paper); border-radius: .2rem; overflow: hidden }
+.lesson-bar-track i { display: block; height: 100%; background: var(--accent) }
+.lesson-sql { padding: .65rem; background: var(--paper); overflow-x: auto }
+.schedule-actions, .schedule-chain { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0 .3rem }
+.schedule-log { padding: .65rem 0; border-bottom: 1px solid var(--line) }
+.schedule-log summary { cursor: pointer }
+.schedule-log small { overflow-wrap: anywhere }
+/* 预测账本与回测审查 */
+.calibration { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(20rem, 1.5fr); align-items: center; gap: 1rem; }
+.calibration svg { width: 100%; max-height: 22rem; font-size: 10px; fill: var(--muted); }
+.report-choices { display: flex; flex-wrap: wrap; gap: 1rem; margin: 1rem 0; }
+.report-choices label { display: flex; align-items: baseline; gap: .5rem; }
+@media (max-width: 850px) { .calibration { grid-template-columns: minmax(0,1fr); } }

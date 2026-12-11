@@ -38,8 +38,6 @@ def announcements(
     count: bool = Query(False, description="是否同时返回符合条件的总数"),
 ):
     where, values = [], {"limit": limit + 1, "offset": offset}
-    if ctx.replaying:
-        where.append("available_at <= app_as_of()")
     if topic:
         where.append("topic = %(topic)s")
         values["topic"] = topic
@@ -62,7 +60,7 @@ def announcements(
     with db.session(ctx) as conn:
         items = conn.execute(
             f"""
-            SELECT {COLUMNS} FROM raw_announcements {condition}
+            SELECT {COLUMNS} FROM lesson_announcements {condition}
             ORDER BY announced_at DESC, announcement_id DESC
             LIMIT %(limit)s OFFSET %(offset)s
             """,
@@ -71,7 +69,7 @@ def announcements(
         total = None
         if count:
             total = conn.execute(
-                f"SELECT count(*) AS n FROM raw_announcements {condition}", values
+                f"SELECT count(*) AS n FROM lesson_announcements {condition}", values
             ).fetchone()["n"]
     result = {"items": items[:limit], "has_more": len(items) > limit, "offset": offset}
     if count:
@@ -85,8 +83,8 @@ def visible(announcement_id, ctx):
         item = conn.execute(
             f"""
             SELECT {COLUMNS}, local_path, sha256, announcement_time_ms, catalog_plate, ingested_at
-            FROM raw_announcements
-            WHERE announcement_id = %s AND (NOT app_is_replay() OR available_at <= app_as_of())
+            FROM lesson_announcements
+            WHERE announcement_id = %s
             """,
             (announcement_id,),
         ).fetchone()

@@ -1,0 +1,35 @@
+# 主控合并后显式叠加此文件；新安装和已有实例共用 02-airflow.sql。
+services:
+  postgres:
+    environment:
+      AIRFLOW_DB_PASSWORD: "${AIRFLOW_DB_PASSWORD:?请配置调度元库独立密码}"
+  backend:
+    environment:
+      SCHEDULING_INTERNAL_TOKEN: "${SCHEDULING_INTERNAL_TOKEN:?请配置调度内部令牌}"
+      SCHEDULING_AIRFLOW_URL: http://airflow:8080
+      SCHEDULING_AIRFLOW_USER: operator
+      SCHEDULING_AIRFLOW_PASSWORD: "${SCHEDULING_AIRFLOW_PASSWORD:?请配置调度网页密码}"
+      SCHEDULING_ARCHIVE_DIR: /data/lesson10-archive
+      SCHEDULING_DEFAULT_MODE: "${SCHEDULING_DEFAULT_MODE:-archive}"
+      SCHEDULING_LIVE: "${SCHEDULING_LIVE:-0}"
+      SCHEDULING_PROMPT_VERSION: "${SCHEDULING_PROMPT_VERSION:-v1}"
+      AIRFLOW_PUBLIC_URL: "http://127.0.0.1:${SCHEDULING_UI_PORT:-8205}"
+    volumes:
+      - type: bind
+        source: ${HOME}/.fin-workbench-data/reports/05/archive
+        target: /data/lesson10-archive
+        bind:
+          create_host_path: false
+  airflow:
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://fw_airflow:${AIRFLOW_DB_PASSWORD:?请配置调度元库独立密码}@postgres:5432/workbench_airflow"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/workbench-login.json
+      SCHEDULING_AIRFLOW_PASSWORD: "${SCHEDULING_AIRFLOW_PASSWORD:?请配置调度网页密码}"
+      SCHEDULING_DEV: "0"
+      SCHEDULING_FAST_DEMO: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy

@@ -58,6 +58,7 @@ export default async function Events({ searchParams }) {
     <PageHeader title="事件雷达和原件核验" note={buyback
       ? `回购公告和已经抽出来的事件（现在库里有 ${facets.events} 份公告抽出了事件）。点标题进核验页：左边是字段和同一轮回购的各个版本，右边看原件。`
       : "公告目录。点标题进核验页。"}>
+      <Link className="button small" href="/pit">更正前后回放</Link>
       <Link className="button small" href="/events/dictionary">字段字典</Link>
       <Link className="button small" href="/prompts/buyback_extract">提示词</Link>
       <Link className="button small primary" href="/events/spot-check">抽查 10 份</Link>

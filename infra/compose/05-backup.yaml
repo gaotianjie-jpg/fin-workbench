@@ -1,0 +1,7 @@
+# 宿主机 make lesson-10-backup-worker 消费命令，仅在演练时运行。
+services:
+  backend:
+    environment:
+      FW_BACKUP_SPOOL: /app/lesson10-backup-requests
+    volumes:
+      - ${FW_BACKUP_HOST_SPOOL:-${HOME}/.fin-workbench-data/lesson10-backup-requests}:/app/lesson10-backup-requests

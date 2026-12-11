@@ -340,8 +340,12 @@ SUMMARY = """
            count(*) FILTER (WHERE status = 'pending') AS pending,
            count(*) FILTER (WHERE verified) AS verified,
            count(*) FILTER (WHERE raw_verified) AS raw_verified,
-           coalesce(sum(cost_usd), 0) AS cost_total,
+           sum(cost_usd) FILTER (WHERE status = 'ok') AS cost_total,
            count(cost_usd) FILTER (WHERE status = 'ok') AS cost_known,
+           count(input_tokens) FILTER (WHERE status = 'ok') AS input_known,
+           count(output_tokens) FILTER (WHERE status = 'ok') AS output_known,
+           count(ttft_ms) FILTER (WHERE status = 'ok') AS ttft_known,
+           count(total_ms) FILTER (WHERE status = 'ok') AS time_known,
            avg(cost_usd) FILTER (WHERE status = 'ok') AS cost_avg,
            avg(input_tokens) FILTER (WHERE status = 'ok') AS input_tokens_avg,
            avg(output_tokens) FILTER (WHERE status = 'ok') AS output_tokens_avg,
@@ -385,8 +389,10 @@ def summary(run_id, conn=None):
 
 
 ESTIMATE = """
-    SELECT count(*) AS samples, avg(i.cost_usd) AS cost_avg, avg(i.total_ms) AS ms_avg,
-           avg(i.input_tokens) AS input_avg, avg(i.output_tokens) AS output_avg
+    SELECT count(*) AS samples, count(i.cost_usd) AS cost_known, avg(i.cost_usd) AS cost_avg,
+           count(i.total_ms) AS time_known, avg(i.total_ms) AS ms_avg,
+           count(i.input_tokens) AS input_known, avg(i.input_tokens) AS input_avg,
+           count(i.output_tokens) AS output_known, avg(i.output_tokens) AS output_avg
     FROM eval_run_items i JOIN eval_runs r ON r.id = i.run_id
     WHERE i.status = 'ok' AND r.route = %(route)s AND r.thinking = %(thinking)s
       AND (%(version)s::text IS NULL OR r.prompt_version = %(version)s)
@@ -401,7 +407,7 @@ def estimate(count, *, route, thinking=False, prompt_version=None, concurrency=4
     def read(c):
         for version in (prompt_version, None):
             row = c.execute(ESTIMATE, {"route": route, "thinking": thinking, "version": version}).fetchone()
-            if row["samples"] >= 5:
+            if row["samples"] >= 5 and row["cost_known"] and row["time_known"]:
                 return row, version
         return None, None
 
@@ -412,12 +418,17 @@ def estimate(count, *, route, thinking=False, prompt_version=None, concurrency=4
             row, version = read(own)
     if row is None:
         return None
-    seconds = count * float(row["ms_avg"]) / 1000 / max(1, concurrency)
+    cost = float(row["cost_avg"])
+    seconds = float(row["ms_avg"]) / 1000
     return {
         "count": count, "samples": row["samples"],
         "basis": f"{route}{'（开思考）' if thinking else ''} 已跑过的 {row['samples']} 份"
-                 + (f"（提示词 {version}）" if version else "（不分提示词版本）"),
-        "cost_per_doc_usd": float(row["cost_avg"] or 0), "cost_usd": count * float(row["cost_avg"] or 0),
-        "seconds_per_doc": float(row["ms_avg"]) / 1000, "seconds": seconds,
-        "input_tokens_avg": float(row["input_avg"] or 0), "output_tokens_avg": float(row["output_avg"] or 0),
+                 + (f"（提示词 {version}）" if version else "（不分提示词版本）")
+                 + f"，其中 {row['cost_known']} 份有费用、{row['time_known']} 份有耗时",
+        "cost_known": row["cost_known"], "time_known": row["time_known"],
+        "input_known": row["input_known"], "output_known": row["output_known"],
+        "cost_per_doc_usd": cost, "cost_usd": count * cost,
+        "seconds_per_doc": seconds, "seconds": count * seconds / max(1, concurrency),
+        "input_tokens_avg": float(row["input_avg"]) if row["input_known"] else None,
+        "output_tokens_avg": float(row["output_avg"]) if row["output_known"] else None,
     }

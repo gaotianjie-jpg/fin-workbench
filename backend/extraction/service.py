@@ -189,22 +189,38 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
         thinking=thinking, temperature=temperature, stream=stream, timeout=timeout,
         trace_id=trace_id,
     )
-    response, changed = (dictionaries.align(pages, answer.data, dictionary) if align
-                         else (answer.data, set()))
+    result = verify_response(
+        pages, answer.data, announcement_id=announcement_id, security_code=security_code,
+        prompt_version=prompt_version, route=route, model=answer.model, dictionary=dictionary,
+        align=align, save=save,
+    )
+    result.input_tokens = answer.input_tokens
+    result.output_tokens = answer.output_tokens
+    result.reasoning_tokens = answer.reasoning_tokens
+    result.cost_usd = answer.cost_usd
+    result.ttft_ms = answer.ttft_ms
+    result.total_ms = answer.total_ms
+    result.trace_id = answer.trace_id
+    return result
+
+
+def verify_response(pages, raw, *, announcement_id, security_code, prompt_version, route,
+                    model, dictionary=None, align=True, save=False) -> ExtractionResult:
+    """按同一字典和原件核对模型的原始回答，可用于实时抽取和已归档回答的重核入库。"""
+    response, changed = (dictionaries.align(pages, raw, dictionary) if align
+                         else (raw, set()))
     checked = dictionaries.check(pages, response, dictionary)
     raw_verified = (checked.passed if not changed
-                    else dictionaries.check(pages, answer.data, dictionary).passed)
+                    else dictionaries.check(pages, raw, dictionary).passed)
     for name in changed:
         checked.evidence[name]["aligned"] = True
     result = ExtractionResult(
         announcement_id=announcement_id, prompt_version=prompt_version, route=route,
-        model=answer.model, verified=checked.passed, raw_verified=raw_verified,
+        model=model, verified=checked.passed, raw_verified=raw_verified,
         values=checked.values,
         evidence=checked.evidence, problems=checked.problems, errors=checked.errors,
-        reasons=checked.reasons, aligned=sorted(changed), saved=save, input_tokens=answer.input_tokens,
-        output_tokens=answer.output_tokens, reasoning_tokens=answer.reasoning_tokens,
-        cost_usd=answer.cost_usd, ttft_ms=answer.ttft_ms, total_ms=answer.total_ms,
-        trace_id=answer.trace_id, raw=answer.data if isinstance(answer.data, dict) else None,
+        reasons=checked.reasons, aligned=sorted(changed), saved=save,
+        raw=raw if isinstance(raw, dict) else None,
         dictionary_version=dictionary.version if dictionary else dictionaries.BASE,
     )
     if save and checked.passed and not result.model:
@@ -213,19 +229,13 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
     elif save and checked.passed:
         if security_code is None:
             raise ValueError("入库需要 security_code")
-        record = {
-            **checked.values, "announcement_id": announcement_id, "security_code": security_code,
-            "prompt_version": prompt_version, "model": result.model,
-            "evidence": Jsonb(checked.evidence),
-        }
         with db.connect() as conn:
-            row = conn.execute(INSERT, record).fetchone()
+            row = save_checked(conn, checked, announcement_id=announcement_id, security_code=security_code,
+                               prompt_version=prompt_version, model=result.model,
+                               dictionary_version=result.dictionary_version)
             # 同一公告、提示词版本和模型的重复运行不会覆盖入库值；把库里那一行读出来另外给。
             existing = None if row else conn.execute(
                 STORED, (announcement_id, prompt_version, result.model)).fetchone()
-            if row and result.dictionary_version != dictionaries.BASE:
-                # 按 v0 核对的不另记，事件没有字典记录就是 v0。
-                conn.execute(EVENT_DICTIONARY, (row["id"], result.dictionary_version))
         result.inserted = row is not None
         result.inserted_id = row["id"] if row else None
         if existing:
@@ -234,3 +244,17 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
                 "differs": [name for name in FIELDS if existing.get(name) != checked.values[name]],
             }
     return result
+
+
+def save_checked(conn, checked, *, announcement_id, security_code, prompt_version, model,
+                 dictionary_version):
+    """持久化已核对的事件及字典版本。课前重放冻结回答与实时抽取共用这一入口。"""
+    if not checked.passed or not model:
+        raise ValueError("入库需要全部字段通过核对并有实际模型名")
+    row = conn.execute(INSERT, {
+        **checked.values, "announcement_id": announcement_id, "security_code": security_code,
+        "prompt_version": prompt_version, "model": model, "evidence": Jsonb(checked.evidence),
+    }).fetchone()
+    if row and dictionary_version != dictionaries.BASE:
+        conn.execute(EVENT_DICTIONARY, (row["id"], dictionary_version))
+    return row
