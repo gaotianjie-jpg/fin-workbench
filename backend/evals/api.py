@@ -92,7 +92,8 @@ def overview():
         progress = gold.summary(conn)
         progress.pop("docs")
         return {
-            "coverage": samples.coverage(conn=conn), "gold": progress, "silver": silver.stats(conn),
+            "coverage": samples.coverage(conn=conn), "sampling": samples.sampling_note(conn),
+            "gold": progress, "silver": silver.stats(conn),
             "spot": silver.latest_spot_batch(conn), "scorecards": cards.recent(8, conn),
             "levels_version": scoring.read_levels(conn)["version"],
         }

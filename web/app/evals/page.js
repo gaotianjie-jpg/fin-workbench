@@ -11,7 +11,7 @@ export default async function Page() {
   } catch (error) {
     return <><PageHeader title="评测实验室" /><ErrorNote>{error.message}</ErrorNote></>;
   }
-  const { coverage, gold, silver, spot, scorecards } = data;
+  const { coverage, sampling, gold, silver, spot, scorecards } = data;
   const latest = scorecards[0];
   return <>
     <PageHeader title="评测实验室" note="全课“效果怎么量”的发动机：固定的考题（金标、银标）、固定的打分办法，每次改动出一张成绩单。" />
@@ -31,7 +31,11 @@ export default async function Page() {
         { key: "share", title: "占比", align: "right", render: row => percent(row.total / coverage.total) },
         { key: "with_original", title: "已有原件", align: "right", render: row => formatNumber(row.with_original, 0) },
         { key: "eligible", title: "能进考题", align: "right", render: row => formatNumber(row.eligible, 0) },
+        { key: "gold", title: "金标份数", align: "right", render: row => sampling.gold[row.stratum] ?? 0 },
+        { key: "pool", title: "银标候选份数", align: "right", render: row => formatNumber(sampling.pool[row.stratum] ?? 0, 0) },
       ]} />
+      <p className="plain-note">这张表就是“抽样说明”要填的数。层内随机用的种子是 {sampling.seed ?? "（还没抽）"}，同一个种子重抽出来的一模一样。
+        {Object.keys(sampling.shortfall).length > 0 && ` 原件不够配额的层：${Object.entries(sampling.shortfall).map(([layer, short]) => `${coverage.items.find(item => item.stratum === layer)?.label || layer}缺 ${short} 份`).join("、")}。`}</p>
       <p className="plain-note">标题规则能归进七个有名字的层的有 {formatNumber(coverage.named, 0)} 份，占全部 {formatNumber(coverage.total, 0)} 份的 {percent(coverage.named_share)}；
         其余归“其他”（持股情况、调价、提议、通知债权人、中介意见等），这类公告里没有要抽的字段，不进考题。</p>
     </Card>

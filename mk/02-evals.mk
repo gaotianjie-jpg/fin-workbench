@@ -1,9 +1,20 @@
-# 工作流 02：评测与选型（第 3 到 6 课）。会真调模型的目标都先打印预计费用。
-# 环境同 dev-backend：缺省连 DB_PORT 上的一次性库；正式环境由主控先设好 DATABASE_URL 再调。
+# 工作流 02：评测与选型（第 3 到 6 课）。会真调模型的目标都先打印预计费用，都可以断点续跑。
+#
+# 在哪儿跑：
+#   正式环境（缺省）：命令在后端容器里跑，用的是正式库和正式网关。由主控执行。
+#       make lesson-03-prepare
+#   开发库：命令行上给了 DB_PORT 就在宿主机上跑，连那个端口上的一次性库，网关用备课密钥。
+#       make lesson-03-prepare DB_PORT=5502
+# 带数字的报告（对比表、选型表）写到仓库外：正式环境在 ~/.fin-workbench-data/archive/reports/02-evals/，
+# 开发时在 ~/.fin-workbench-data/reports/02-evals/。
 
 EVALS = scripts/evals.sh
+EVALS_HOST = DB_PORT="$(DB_PORT)" GATEWAY_ENV="$(GATEWAY_ENV)" $(EVALS)
+EVALS_PROD = $(COMPOSE) exec -T backend python -m backend.evals
+EVALS_RUN = $(if $(findstring command,$(origin DB_PORT)),$(EVALS_HOST),$(EVALS_PROD))
 
-.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup eval-compare lesson-05-prepare lesson-05-setup switch-main-model lesson-06-prepare lesson-06-setup
+.PHONY: extract-batch eval lesson-03-prepare lesson-03-setup lesson-04-prepare lesson-04-setup eval-compare \
+	lesson-05-prepare lesson-05-setup switch-main-model lesson-06-prepare lesson-06-setup
 
 # 批量抽取（可断点续跑）：
 #   make extract-batch SET=200 VERSION=ref ROUTE=buyback [CONCURRENCY=4] [THINKING=1] [DICT=版本]
@@ -15,12 +26,10 @@ SET ?= 20
 ROUTE ?= buyback
 CONCURRENCY ?= 4
 extract-batch:
-	@DB_PORT="$(DB_PORT)" GATEWAY_ENV="$(GATEWAY_ENV)" $(EVALS) extract-batch \
+	@$(EVALS_RUN) extract-batch \
 	    $(if $(RESUME),--resume "$(RESUME)",--set "$(SET)" --prompt-version "$(VERSION)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)") \
 	    $(if $(THINKING),--thinking) $(if $(DICT),--dict-version "$(DICT)") $(if $(SAVE),--save) \
 	    $(if $(DRY),--dry-run) $(if $(PILOT),--pilot "$(PILOT)") $(if $(MAX_COST),--max-cost "$(MAX_COST)")
-
-EVALS_RUN = DB_PORT="$(DB_PORT)" GATEWAY_ENV="$(GATEWAY_ENV)" $(EVALS)
 
 # 一键测基线：选提示词版本和路由，金标加日常银标各跑一遍，出成绩单并登记效果数字。
 #   make eval VERSION=v1 [ROUTE=buyback] [THINKING=1] [FRESH=1] [LESSON=3]

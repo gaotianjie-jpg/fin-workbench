@@ -375,8 +375,12 @@ def register_lesson_04(commands):
 
 
 def report_dir():
-    """带数字的报告放仓库外。"""
-    folder = Path(os.getenv("FW_REPORTS_DIR") or Path.home() / ".fin-workbench-data" / "reports" / "02-evals")
+    """带数字的报告放仓库外。在后端容器里跑时放进挂出来的数据目录（宿主机上是
+    ~/.fin-workbench-data/archive/reports/02-evals），否则放 ~/.fin-workbench-data/reports/02-evals。"""
+    base = os.getenv("FW_REPORTS_DIR")
+    if not base and os.getenv("DATA_DIR"):
+        base = str(Path(os.environ["DATA_DIR"]) / "reports" / "02-evals")
+    folder = Path(base or Path.home() / ".fin-workbench-data" / "reports" / "02-evals")
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -397,7 +401,7 @@ def eval_compare(options):
     target = Path(options.out) if options.out else report_dir() / f"eval-compare-{options.base}-{options.new}.md"
     target.write_text(result["markdown"], encoding="utf-8")
     print(f"对比表已写到 {target}")
-    print(f"贴进合并请求：scripts/post_eval_compare.sh <合并请求号> {target}")
+    print("贴进合并请求（在宿主机上）：scripts/post_eval_compare.sh <合并请求号>")
     if result.get("stopped"):
         print(f"注意，有没跑完的：{result['stopped']}。再跑一次本命令接着来。")
         return 1

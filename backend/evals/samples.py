@@ -130,3 +130,26 @@ def draw_pool(*, size=2000, seed=DEFAULT_SEED, before=DEFAULT_BEFORE, include_ot
         return draw(conn)
     with db.connect() as own:
         return draw(own)
+
+
+def sampling_note(conn=None):
+    """抽样说明要填的数：种子、时间窗、各层的金标份数和银标候选份数。"""
+    query = """
+        SELECT s.name, s.seed, s.params, i.stratum, count(i.announcement_id) AS n
+        FROM eval_sets s LEFT JOIN eval_set_items i ON i.set_name = s.name
+        WHERE s.name IN (%s, %s) GROUP BY s.name, s.seed, s.params, i.stratum
+    """
+    if conn is not None:
+        rows = conn.execute(query, (GOLD, POOL)).fetchall()
+    else:
+        with db.connect() as own:
+            rows = own.execute(query, (GOLD, POOL)).fetchall()
+    note = {"seed": None, "before": None, "gold": {}, "pool": {}, "shortfall": {}}
+    for row in rows:
+        side = "gold" if row["name"] == GOLD else "pool"
+        if row["stratum"]:
+            note[side][row["stratum"]] = row["n"]
+        if side == "gold":
+            note["seed"], note["before"] = row["seed"], row["params"].get("before")
+            note["shortfall"] = row["params"].get("shortfall") or {}
+    return note
