@@ -18,6 +18,7 @@ export default function Panel({ options, cards, views, lesson = 3 }) {
   const [fresh, setFresh] = useState(false);
   const baseline = useJob({ kind: "baseline", onDone: result => { setCard(result); router.refresh(); } });
   const [holdout, setHoldout] = useState(null);
+  const [asking, setAsking] = useState(false);
   const reveal = useJob({ kind: "holdout", onDone: result => { setHoldout(result); router.refresh(); } });
   const [openError, setOpenError] = useState("");
 
@@ -27,7 +28,7 @@ export default function Panel({ options, cards, views, lesson = 3 }) {
   }
 
   async function look() {
-    if (!window.confirm(`留出那份银标，${target.prompt_version} / ${routeName(target.route, target.thinking)} 只能看一次分数。现在看吗？`)) return;
+    setAsking(false);
     const started = await reveal.start("/evals/holdout/reveal", target);
     if (started?.already) setHoldout({ already: true, ...started.view });
   }
@@ -48,8 +49,13 @@ export default function Panel({ options, cards, views, lesson = 3 }) {
     <Card title="留出的那份银标：只看一次" note="平时调提示词不看它。打版本号前跑一次，只看分数、不看错例；它和日常那份差不多，说明进步在没见过的题上也成立。">
       <div className="row-gap">
         <span>对 <strong>{target.prompt_version} / {routeName(target.route, target.thinking)}</strong></span>
-        <Button disabled={reveal.busy} onClick={look}>{reveal.busy ? "正在跑…" : "看留出那份的分数"}</Button>
+        <Button disabled={reveal.busy || asking} onClick={() => setAsking(true)}>{reveal.busy ? "正在跑…" : "看留出那份的分数"}</Button>
       </div>
+      {asking && <div className="warn-note row-gap" role="alertdialog" aria-label="确认看留出那份">
+        <span>{target.prompt_version} / {routeName(target.route, target.thinking)} 的留出分只能看这一次，看过就记录在案。现在看吗？</span>
+        <Button small variant="primary" onClick={look}>现在看</Button>
+        <Button small variant="ghost" onClick={() => setAsking(false)}>先不看</Button>
+      </div>}
       {reveal.error && <ErrorNote>{reveal.error}</ErrorNote>}
       <JobProgress job={reveal.job} />
       {holdout && <div className={holdout.already ? "warn-note" : "ok-note"}>
