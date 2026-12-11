@@ -8,12 +8,12 @@ from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
-from backend.buyback import FIELDS, check_extraction
+from backend.buyback import FIELDS
 from backend.catalog.pdf_volume import VolumeUnavailable, require_pdf_volume
 from backend.common import db, llm, prompts
 from backend.common.prompts import PromptUnavailable
 
-from .align import align_response
+from . import dictionary as dictionaries
 from .pages import OriginalUnavailable, load_announcement, read_pages
 
 PROMPT_NAME = "buyback_extract"
@@ -28,6 +28,7 @@ INSERT = """
 """
 # 应用账号不能直接读事件表，库里已有的那一行通过这个函数取（迁移 0007）。
 STORED = "SELECT * FROM fn_buyback_event_stored(%s, %s, %s)"
+EVENT_DICTIONARY = "INSERT INTO buyback_event_dictionary (event_id, dictionary_version) VALUES (%s, %s)"
 NO_MODEL = "网关没有返回实际模型，结果没有入库"
 
 
@@ -69,6 +70,7 @@ class ExtractionResult:
     # {"id", "fields"（换算后的值）, "evidence", "differs"（和本次抽取值不一样的字段名）}
     stored: dict | None = None
     save_error: str | None = None  # 要求入库、核对也过了，却没法入库的原因
+    dictionary_version: str = dictionaries.BASE  # 按哪版字段字典核对的
 
     def rendered(self):
         """给接口用的字段值（本次抽取值）：金额转成不带科学计数的字符串，日期转成 ISO。"""
@@ -83,6 +85,7 @@ class ExtractionResult:
             "raw_verified": self.raw_verified, "problems": self.problems,
             "errors": self.errors, "aligned": self.aligned, "trace_id": self.trace_id,
             "stored": self.stored, "save_error": self.save_error,
+            "dictionary_version": self.dictionary_version,
             "usage": {
                 "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
                 "reasoning_tokens": self.reasoning_tokens,
@@ -108,7 +111,7 @@ def default_route():
     return os.getenv("BUYBACK_MODEL", "buyback")
 
 
-def build_messages(prompt, pages):
+def build_messages(prompt, pages, dictionary=None):
     """系统提示词加一条用户消息：字段清单、格式约定和带页码的原件全文。
 
     每页按版面的行给出。核对规则不跨行、不折叠空白，把行界摆明，模型才不会把两行拼成一句。
@@ -118,6 +121,7 @@ def build_messages(prompt, pages):
         "输出字段": list(FIELDS),
         "有值时的字段格式": {"value": "原文中的字段值", "quote": "所在页某一行里的原句", "page": 1},
         "原文未写时的字段值": None,
+        **dictionaries.message_block(dictionary),
         "原件": [{"page": i, "lines": [line for line in page.split("\n") if line.strip()]}
                for i, page in enumerate(pages, 1)],
     }
@@ -130,7 +134,7 @@ def build_messages(prompt, pages):
 def extract_announcement(announcement_id, *, prompt_version="v1", route=None, save=True,
                          trace_id=None, purpose="extract", thinking=False, temperature=None,
                          stream=False, timeout=llm.DEFAULT_TIMEOUT, align=True,
-                         as_of=None) -> ExtractionResult:
+                         as_of=None, dictionary_version=None) -> ExtractionResult:
     """抽一份回购公告。
 
     as_of 是回放时点（带时区的时刻）：给了就只认当时已经可用的公告，还看不到的按找不到处理；
@@ -157,30 +161,39 @@ def extract_announcement(announcement_id, *, prompt_version="v1", route=None, sa
         raise ExtractionUnavailable(503, str(exc)) from exc
     try:
         prompt = prompts.get(PROMPT_NAME, prompt_version).body
+        # 不指定字典，就用这版提示词配的那一版（没配过的是 v0：三格抄原文）。
+        dictionary = (dictionaries.get(dictionary_version) if dictionary_version
+                      else dictionaries.for_prompt(prompt_version))
         pages = read_pages(item)
-    except (PromptUnavailable, OriginalUnavailable) as exc:
+    except (PromptUnavailable, OriginalUnavailable, dictionaries.DictionaryUnavailable) as exc:
         raise ExtractionUnavailable(exc.status_code, exc.detail) from exc
     return extract_pages(
         pages, prompt, announcement_id=announcement_id, security_code=item["security_code"],
         prompt_version=prompt_version, route=route, save=save, trace_id=trace_id, purpose=purpose,
         thinking=thinking, temperature=temperature, stream=stream, timeout=timeout, align=align,
+        dictionary=dictionary,
     )
 
 
 def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_version,
                   route=None, save=False, trace_id=None, purpose="extract", thinking=False,
                   temperature=None, stream=False, timeout=llm.DEFAULT_TIMEOUT,
-                  align=True) -> ExtractionResult:
-    """对已经读好的页文字抽取。评测换提示词、换解析器时直接调这个，不必重读原件。"""
+                  align=True, dictionary=None) -> ExtractionResult:
+    """对已经读好的页文字抽取。评测换提示词、换解析器时直接调这个，不必重读原件。
+
+    dictionary 是 backend.extraction.dictionary.Dictionary；不给就是 v0（三格抄原文）。
+    """
     route = route or default_route()
     answer = llm.chat(
-        build_messages(prompt, pages), route=route, purpose=purpose, json_mode=True,
+        build_messages(prompt, pages, dictionary), route=route, purpose=purpose, json_mode=True,
         thinking=thinking, temperature=temperature, stream=stream, timeout=timeout,
         trace_id=trace_id,
     )
-    response, changed = align_response(pages, answer.data) if align else (answer.data, set())
-    checked = check_extraction(pages, response)
-    raw_verified = checked.passed if not changed else check_extraction(pages, answer.data).passed
+    response, changed = (dictionaries.align(pages, answer.data, dictionary) if align
+                         else (answer.data, set()))
+    checked = dictionaries.check(pages, response, dictionary)
+    raw_verified = (checked.passed if not changed
+                    else dictionaries.check(pages, answer.data, dictionary).passed)
     for name in changed:
         checked.evidence[name]["aligned"] = True
     result = ExtractionResult(
@@ -192,6 +205,7 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
         output_tokens=answer.output_tokens, reasoning_tokens=answer.reasoning_tokens,
         cost_usd=answer.cost_usd, ttft_ms=answer.ttft_ms, total_ms=answer.total_ms,
         trace_id=answer.trace_id, raw=answer.data if isinstance(answer.data, dict) else None,
+        dictionary_version=dictionary.version if dictionary else dictionaries.BASE,
     )
     if save and checked.passed and not result.model:
         # "哪款模型抽的"是事件表的关键信息，拿不到就不入库，也不拿路由名顶替。
@@ -209,6 +223,9 @@ def extract_pages(pages, prompt, *, announcement_id, security_code=None, prompt_
             # 同一公告、提示词版本和模型的重复运行不会覆盖入库值；把库里那一行读出来另外给。
             existing = None if row else conn.execute(
                 STORED, (announcement_id, prompt_version, result.model)).fetchone()
+            if row and result.dictionary_version != dictionaries.BASE:
+                # 按 v0 核对的不另记，事件没有字典记录就是 v0。
+                conn.execute(EVENT_DICTIONARY, (row["id"], result.dictionary_version))
         result.inserted = row is not None
         result.inserted_id = row["id"] if row else None
         if existing:

@@ -1,0 +1,41 @@
+# 开发用的假网关：路由名和正式配置一致，但不连百炼，每次都回一段固定的假回答（mock_response）。
+# 用来测管理接口（预算、限流）和状态码，不花钱、不需要真密钥。由 scripts/dev_gateway.sh 启动。
+model_list:
+  - model_name: buyback
+    litellm_params: &mock_plus
+      model: dashscope/qwen3.7-plus
+      api_key: mock-not-a-real-key
+      mock_response: '{"first_plan_date": null, "stage": null, "purpose": null, "funding_source": null, "amount_lower": null, "amount_upper": null, "price_cap": null, "repurchased_amount": null}'
+  - model_name: buyback-deepseek
+    litellm_params: &mock_deepseek
+      model: dashscope/deepseek-v4-pro
+      api_key: mock-not-a-real-key
+      mock_response: '{"first_plan_date": null, "stage": null, "purpose": null, "funding_source": null, "amount_lower": null, "amount_upper": null, "price_cap": null, "repurchased_amount": null}'
+  - model_name: qwen-max
+    litellm_params:
+      model: dashscope/qwen3.8-max
+      api_key: mock-not-a-real-key
+      mock_response: "收到"
+  - model_name: qwen-plus
+    litellm_params: *mock_plus
+  - model_name: qwen-flash
+    litellm_params:
+      model: dashscope/qwen3.8-flash
+      api_key: mock-not-a-real-key
+      mock_response: "收到"
+  - model_name: deepseek-pro
+    litellm_params: *mock_deepseek
+  - model_name: deepseek-flash
+    litellm_params:
+      model: dashscope/deepseek-v4.1-flash
+      api_key: mock-not-a-real-key
+      mock_response: "收到"
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+
+litellm_settings:
+  # 和正式配置一样把每次调用送进 Phoenix；没给追踪地址时送不出去，只在日志里报错，不影响调用。
+  callbacks: ["arize_phoenix"]
+  timezone: "Asia/Shanghai"

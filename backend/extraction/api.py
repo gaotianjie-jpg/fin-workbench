@@ -20,11 +20,13 @@ def extract(
     save: bool = Query(True, description="核对全过时是否入库"),
     report: bool = Query(False, description="核对不通过时也返回 200 和逐字段原因，而不是 422"),
     align: bool = Query(True, description="核对前把只在空格和换行上走样的原句对回原文写法"),
+    dictionary_version: str | None = Query(None, description="字段字典版本；缺省用这版提示词配的那一版"),
 ):
     try:
         result = service.extract_announcement(
             announcement_id, prompt_version=prompt_version, route=route, save=save,
             align=align, trace_id=ctx.trace_id, as_of=ctx.as_of,
+            dictionary_version=dictionary_version,
         )
     except service.ExtractionUnavailable as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
@@ -36,3 +38,9 @@ def extract(
         return JSONResponse(jsonable_encoder({**body, "detail": result.save_error}), status_code=502)
     return body
 
+
+
+# 字段字典、事件雷达的接口写在 desk_api.py，挂在同一个 router 上。
+from . import desk_api
+
+router.include_router(desk_api.router)

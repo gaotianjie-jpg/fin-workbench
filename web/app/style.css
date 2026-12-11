@@ -142,3 +142,30 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
   nav[aria-label="工作台页面"] { grid-column: 1 / -1; flex-direction: row; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; padding: .5rem }
 }
 .pdf-bar input[aria-invalid="true"] { border-color: var(--bad); background: var(--bad-soft) }
+
+/* 工作流 01：页内标签、实验页、网关页、成本测算 */
+.subtabs { display: flex; gap: .25rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 1rem }
+.subtabs a { padding: .45rem .9rem; text-decoration: none; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -1px }
+.subtabs a[aria-current="page"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent) }
+.json-view { margin: .5rem 0 0; padding: .7rem .9rem; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfb; font-family: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace; font-size: .8rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere }
+.json-guide { font-size: .85rem; color: var(--muted); margin: .5rem 0 0; padding-left: 1.2rem }
+.json-guide code { color: var(--ink) }
+.pill-row { display: flex; gap: .4rem; flex-wrap: wrap; margin: .6rem 0 }
+.pill-row button { font: inherit; font-size: .85rem; padding: .2rem .7rem; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer }
+.pill-row button.on { background: var(--accent-soft); color: var(--ink); border-color: var(--accent) }
+.inline-form { display: flex; gap: .75rem 1rem; flex-wrap: wrap; align-items: flex-end; margin: .6rem 0 }
+.cell-input { width: 6.5rem; text-align: right }
+.sheet { width: 100%; min-height: 22rem; font-family: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace; font-size: .8rem; line-height: 1.5 }
+.differs { background: var(--warn-soft) }
+.dict-field { padding: .8rem 0; border-top: 1px solid var(--line) } .dict-field:first-of-type { border-top: 0 }
+.dict-head { display: flex; gap: .5rem; align-items: center; margin-bottom: .3rem } .dict-head code { color: var(--muted); font-size: .8rem }
+.prompt-write .dict-field textarea { width: 100%; min-height: 0; font-family: inherit; font-size: inherit; line-height: 1.6 }
+.dict-choice { display: flex; gap: .6rem 1.2rem; flex-wrap: wrap; align-items: center; margin-top: .4rem; font-size: .9rem }
+.dict-options { display: flex; gap: .4rem; flex-wrap: wrap; flex-basis: 100% }
+.dict-option { display: inline-flex } .dict-option input { width: 11rem; border-radius: var(--radius) 0 0 var(--radius) }
+.dict-option button { border: 1px solid #a6b5b5; border-left: 0; border-radius: 0 var(--radius) var(--radius) 0; background: var(--surface); color: var(--bad); cursor: pointer; padding: 0 .5rem }
+.guide-block { margin-bottom: .8rem } .guide-block textarea { width: 100%; font-family: inherit }
+.guide-block .field-hint { display: block; color: var(--muted); font-size: .8rem; margin: .15rem 0 .3rem }
+.spot-list { list-style: none; margin: 0; padding: 0 } .spot-list li { border-bottom: 1px solid var(--line) }
+.spot-list button { display: block; width: 100%; text-align: left; font: inherit; padding: .45rem .6rem; border: 0; background: none; cursor: pointer; color: inherit }
+.spot-list li.active button { background: var(--accent-soft) }

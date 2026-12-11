@@ -1,0 +1,17 @@
+# 工作流 01（第 1 课）：网关管理和追踪要的配置。
+services:
+  backend:
+    environment:
+      # 网页上改虚拟密钥的预算和限流，要用网关的管理密钥调它的管理接口。只放在后端，不给网页。
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?请配置网关管理密钥}
+      # 实验页"在追踪里看"的链接指到这里（浏览器里能打开的地址）。
+      PHOENIX_PUBLIC_URL: http://localhost:6006
+  phoenix:
+    environment:
+      # Phoenix 从 21 版起在容器里默认要登录，连网关送来的追踪也要带密钥，否则全部被拒（401）。
+      # 这套系统只在本机用、端口只绑 127.0.0.1，关掉登录，打开就能看。
+      PHOENIX_ENABLE_AUTH: "false"
+  litellm:
+    environment:
+      PHOENIX_COLLECTOR_HTTP_ENDPOINT: http://phoenix:6006/v1/traces
+      PHOENIX_PROJECT_NAME: fin-workbench

@@ -8,7 +8,9 @@ import { formatTime } from "../../lib/format";
 // 提示词编辑器：左边写，右边看历史版本和差异，保存成新版本（不覆盖旧的）。
 //   <PromptEditor name="buyback_extract" onSaved={version => ...} />
 // 草稿存在浏览器里，刷新不丢；保存走 POST /prompts/{name}。
-export function PromptEditor({ name, onSaved }) {
+// incoming={{ text, nonce }}：外面（比如四块填写引导）把一段文字放进编辑区，nonce 变了才放。
+// ownOnly：打开时只把网页上保存过的最新版载入编辑区，不拿仓库里的参考版预填（学员要自己写的提示词用）。
+export function PromptEditor({ name, onSaved, incoming, ownOnly = false }) {
   const draftKey = `wb_prompt_draft_${name}`;
   const [versions, setVersions] = useState(null);
   const [draft, setDraft] = useState("");
@@ -39,17 +41,23 @@ export function PromptEditor({ name, onSaved }) {
     const stored = window.localStorage.getItem(draftKey);
     if (stored) setDraft(stored);
     refresh().then(async listed => {
-      const latest = listed.find(item => !item.placeholder);
+      const latest = listed.find(item => !item.placeholder && (!ownOnly || item.source === "db"));
       if (!latest) return;
       const body = await open(latest.version);
       if (!stored) setDraft(body);
     }).catch(failure => setMessage({ tone: "bad", text: failure.message }));
-  }, [draftKey, open, refresh]);
+  }, [draftKey, open, refresh, ownOnly]);
 
   function edit(text) {
     setDraft(text);
     window.localStorage.setItem(draftKey, text);
   }
+
+  useEffect(() => {
+    if (!incoming?.nonce) return;
+    setDraft(incoming.text);
+    window.localStorage.setItem(draftKey, incoming.text);
+  }, [incoming?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     setBusy(true);
