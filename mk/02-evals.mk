@@ -105,12 +105,13 @@ switch-main-model:
 
 # 第 6 课课前批处理（会真调模型，可续跑）：候选模型在金标上各跑 RUNS 遍、银标前 SILVER_LIMIT 份各跑一遍。
 #   make lesson-06-prepare VERSION=v2 [RUNS=3] [SILVER_LIMIT=50] [CANDIDATES=qwen-plus,qwen-flash] [DRY=1]
+# 同样参数跑完过的不重跑，只按现在的答案重新算；FRESH=1 才从头真跑一次。
 # 候选代号：qwen-plus、qwen-plus-thinking（开思考）、qwen-max、qwen-flash、deepseek-pro、deepseek-flash。
 RUNS ?= 3
 SILVER_LIMIT ?= 50
 lesson-06-prepare:
 	@$(EVALS_RUN) prepare-06 --prompt-version "$(VERSION)" --runs "$(RUNS)" --silver-limit "$(SILVER_LIMIT)" \
-	    --concurrency "$(CONCURRENCY)" $(if $(CANDIDATES),--candidates "$(CANDIDATES)") $(if $(DRY),--dry-run)
+	    --concurrency "$(CONCURRENCY)" $(if $(CANDIDATES),--candidates "$(CANDIDATES)") $(if $(DRY),--dry-run) $(if $(FRESH),--fresh)
 
 # 第 6 课不用装靶子。换主力模型的演示用 make switch-main-model。
 lesson-06-setup:

@@ -155,8 +155,13 @@ class SelectionDatabaseTests(DatabaseCase):
                                             runs=3, silver_limit=3, concurrency=2)
         self.assertEqual((found["status"], found["stopped"]), ("finished", None))
         self.assertEqual(calls, 3 * (3 * 4 + 3))
-        self.assertGreater(len(self.calls), 0)
-        self.assertNotEqual(again["selection_id"], found["selection_id"])  # 跑完的不续，再点是新的一次
+        # 同样参数再点一次：不花钱，还是那一次，只重新算。
+        self.assertEqual((again["selection_id"], len(self.calls)), (found["selection_id"], calls))
+        with patch.object(runner, "_extract", side_effect=self.extract):
+            fresh = selection.run_selection("ref", candidates=["qwen-flash", "qwen-plus", "qwen-plus-thinking"],
+                                            runs=3, silver_limit=3, concurrency=2, fresh=True, lesson=None)
+        self.assertNotEqual(fresh["selection_id"], found["selection_id"])
+        self.assertEqual(len(self.calls), 2 * calls)
         rows = {row["key"]: row for row in found["result"]["rows"]}
         flash = rows["qwen-flash"]
         self.assertEqual(flash["runs_done"], 3)

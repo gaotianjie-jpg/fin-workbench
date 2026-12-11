@@ -447,6 +447,7 @@ class SelectionIn(BaseModel):
     candidates: list[str] = Field(min_length=1, max_length=12)
     runs: int = Field(3, ge=1, le=5)
     silver_limit: int = Field(50, ge=0, le=500)  # 银标跑前多少份；0 表示不跑银标
+    fresh: bool = False  # 同样参数跑完过也从头真跑一次
     concurrency: int = Field(4, ge=1, le=16)
 
 
@@ -475,7 +476,7 @@ def selection_run(body: SelectionIn):
     def work(task):
         return selection.run_selection(
             body.prompt_version, candidates=body.candidates, runs=body.runs, silver_limit=body.silver_limit,
-            concurrency=body.concurrency,
+            concurrency=body.concurrency, fresh=body.fresh,
             progress=lambda stage, done, total: task.progress(stage=stage, done=done, total=total))
 
     with db.connect() as conn:

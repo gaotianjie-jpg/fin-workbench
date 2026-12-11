@@ -15,8 +15,9 @@ export default function Panel({ options, initial }) {
   const numbered = versions.filter(version => /^v\d+$/.test(version)).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
   const [version, setVersion] = useState(initial.selection?.params.prompt_version || numbered.at(-1) || versions[0]);
   const [picked, setPicked] = useState(() => new Set(initial.selection?.params.candidates || initial.candidates.map(item => item.key)));
-  const [runs, setRuns] = useState(3);
-  const [silverLimit, setSilverLimit] = useState(50);
+  const [runs, setRuns] = useState(initial.selection?.params.runs ?? 3);
+  const [silverLimit, setSilverLimit] = useState(initial.selection?.params.silver_limit ?? 50);
+  const [fresh, setFresh] = useState(false);
   const [weights, setWeights] = useState(initial.default_weights);
   const [selection, setSelection] = useState(initial.selection);
   const [error, setError] = useState("");
@@ -50,7 +51,7 @@ export default function Panel({ options, initial }) {
   const estimates = job.started?.estimates;
 
   return <>
-    <Card title="让候选模型各跑几遍" note="同一版提示词、同一批考题、同一个网关。金标每款跑几遍看分数稳不稳；银标只跑一遍。上次没跑完的同一组候选会接着跑。">
+    <Card title="让候选模型各跑几遍" note="同一版提示词、同一批考题、同一个网关。金标每款跑几遍看分数稳不稳；银标只跑一遍。同一组候选、同样的遍数：上次没跑完的接着跑；跑完过的不再花钱，只按现在的答案重新算。勾上“重新真跑一遍”才从头再跑。">
       <div className="filters">
         <Field label="提示词版本"><select value={version} disabled={job.busy} onChange={event => setVersion(event.target.value)}>
           {versions.map(item => <option key={item} value={item}>{item}</option>)}</select></Field>
@@ -58,8 +59,9 @@ export default function Panel({ options, initial }) {
           onChange={event => setRuns(Number(event.target.value) || 3)} /></Field>
         <Field label="银标跑前多少份" hint="0 表示不跑银标"><input type="number" min={0} max={500} value={silverLimit} disabled={job.busy} style={{ width: "5.5rem" }}
           onChange={event => setSilverLimit(Math.max(0, Number(event.target.value) || 0))} /></Field>
+        <label className="row-gap"><input type="checkbox" checked={fresh} disabled={job.busy} onChange={event => setFresh(event.target.checked)} />重新真跑一遍</label>
         <div className="filter-actions"><Button variant="primary" disabled={job.busy || picked.size === 0}
-          onClick={() => job.start("/evals/selection", { prompt_version: version, candidates: initial.candidates.map(item => item.key).filter(key => picked.has(key)), runs, silver_limit: silverLimit })}>
+          onClick={() => job.start("/evals/selection", { prompt_version: version, candidates: initial.candidates.map(item => item.key).filter(key => picked.has(key)), runs, silver_limit: silverLimit, fresh })}>
           {job.busy ? "正在跑…" : `一键各跑 ${runs} 遍`}</Button></div>
       </div>
       <div className="checks" role="group" aria-label="候选模型">

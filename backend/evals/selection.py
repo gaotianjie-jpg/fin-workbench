@@ -29,23 +29,30 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
-def _find_resumable(params, conn):
+def _find_same(params, conn, *, finished):
+    """同样参数的上一次选型：没跑完的（接着跑）或跑完的（直接用）。"""
     row = conn.execute("""
-        SELECT id FROM eval_selections WHERE status <> 'finished' AND params = %s ORDER BY id DESC LIMIT 1
-    """, (Jsonb(params),)).fetchone()
+        SELECT id FROM eval_selections WHERE (status = 'finished') = %s AND params = %s ORDER BY id DESC LIMIT 1
+    """, (finished, Jsonb(params))).fetchone()
     return row and row["id"]
 
 
 def run_selection(prompt_version, *, candidates=None, runs=3, silver_limit=50, concurrency=4, lesson=6,
-                  progress=None):
-    """让每个候选在金标上跑 runs 遍、在银标（前 silver_limit 份，0 表示不跑）上跑一遍，出对比。"""
+                  fresh=False, progress=None):
+    """让每个候选在金标上跑 runs 遍、在银标（前 silver_limit 份，0 表示不跑）上跑一遍，出对比。
+
+    同样参数的选型：上次没跑完就接着跑；跑完过就不再调模型，只按现在的答案重新算一遍。
+    fresh=True 才从头真跑一次新的。
+    """
     keys = list(candidates or config.CANDIDATE)
     for key in keys:
         if key not in config.CANDIDATE:
             raise ValueError(f"没有这个候选：{key}。可选 {'、'.join(config.CANDIDATE)}")
     params = {"prompt_version": prompt_version, "candidates": keys, "runs": runs, "silver_limit": silver_limit}
     with db.connect() as conn:
-        selection_id = _find_resumable(params, conn)
+        selection_id = _find_same(params, conn, finished=False)
+        if selection_id is None and not fresh:
+            selection_id = _find_same(params, conn, finished=True)
         if selection_id is None:
             selection_id = conn.execute(
                 "INSERT INTO eval_selections (prompt_version, params) VALUES (%s, %s) RETURNING id",
@@ -187,10 +194,11 @@ def markdown(found, ranking):
 
 
 def read(selection_id=None, conn=None, weights=None):
-    """读一次选型的结果（不给编号取最新一次），带上按权重的排序和 Markdown。"""
+    """读一次选型的结果，带上按权重的排序和 Markdown。不给编号取最近跑完（或重新算过）的那一次。"""
     with connection(conn) as c:
         row = c.execute("SELECT * FROM eval_selections WHERE id = %s", (selection_id,)).fetchone() if selection_id \
-            else c.execute("SELECT * FROM eval_selections ORDER BY id DESC LIMIT 1").fetchone()
+            else c.execute("SELECT * FROM eval_selections "
+                           "ORDER BY coalesce(finished_at, created_at) DESC, id DESC LIMIT 1").fetchone()
     if row is None:
         return None
     found = {"selection_id": row["id"], "status": row["status"], "created_at": row["created_at"],

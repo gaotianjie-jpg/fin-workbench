@@ -467,7 +467,7 @@ def prepare_06(options):
         return 0
     found = selection.run_selection(
         options.prompt_version, candidates=keys, runs=options.runs, silver_limit=options.silver_limit,
-        concurrency=options.concurrency, progress=stage_printer())
+        concurrency=options.concurrency, fresh=options.fresh, progress=stage_printer())
     print()
     print(found["markdown"])
     target = report_dir() / f"selection-{options.prompt_version}.md"
@@ -487,6 +487,7 @@ def register_lesson_06(commands):
     parser.add_argument("--silver-limit", type=int, default=50, help="银标跑前多少份；0 表示不跑银标")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--dry-run", action="store_true", help="只估费用，不跑")
+    parser.add_argument("--fresh", action="store_true", help="同样参数跑完过也从头真跑一次")
     parser.set_defaults(handler=prepare_06)
 
 
