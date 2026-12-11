@@ -2,14 +2,15 @@ import Link from "next/link";
 import { Card, ErrorNote, PageHeader, Tag } from "../../../components/ui";
 import { formatTime } from "../../../lib/format";
 import { readBackend, readBackendOr } from "../../../lib/server";
+import { parsePage } from "../../../lib/pdfpage";
 import Workbench from "./Workbench";
 
 // 可以带着出处直接打开：/events/<公告编号>?page=2&quote=原句，右边的原件会翻到那页并标出原句。
 export default async function Event({ params, searchParams }) {
   const { id } = await params;
   const query = await searchParams;
-  const page = Number(query.page);
-  const initialTarget = Number.isInteger(page) && page > 0
+  const page = parsePage(query.page, Number.MAX_SAFE_INTEGER);
+  const initialTarget = page != null
     ? { page, quote: typeof query.quote === "string" ? query.quote : "" } : null;
   let item;
   try {

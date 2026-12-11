@@ -11,3 +11,13 @@ export function responseHeaders(upstream) {
   }
   return out;
 }
+
+export async function forwardResponse(target, init) {
+  let upstream;
+  try {
+    upstream = await fetch(target, init);
+  } catch {
+    return Response.json({ detail: "后端暂不可用" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders(upstream.headers) });
+}

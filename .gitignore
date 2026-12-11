@@ -22,3 +22,7 @@ out/
 # next dev 自动生成给 AI 代理看的说明，已在 web/next.config.mjs 里关掉
 web/AGENTS.md
 web/CLAUDE.md
+
+# 网盘同步冲突或访达复制留下的副本（名字 2.py、名字 3 之类）
+* [0-9]
+* [0-9].*

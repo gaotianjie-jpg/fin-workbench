@@ -1,6 +1,6 @@
 """效果指标：每课"效果怎么量"里的数都登记到 effect_metrics（只增），首页漏斗从这里读。"""
 
-from decimal import Decimal
+from decimal import Context, Decimal
 
 from . import db
 
@@ -20,6 +20,15 @@ READ = """
 """
 
 
+def _valid_value(number):
+    # 最多 18 位整数、12 位有效小数。多写的尾零不影响精度。
+    if not number.is_finite() or number.copy_abs() >= 10**18:
+        return False
+    _, digits, exponent = number.as_tuple()
+    excess = -exponent - 12
+    return excess <= 0 or not any(digits[-excess:])
+
+
 def record(stage, metric, value, *, unit="", version="", lesson=None, sample_size=None, note=None,
            conn=None):
     """登记一个效果数字，返回行号。同一指标重复登记不覆盖，最新一行就是当前值。
@@ -29,9 +38,12 @@ def record(stage, metric, value, *, unit="", version="", lesson=None, sample_siz
     """
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
         raise TypeError("value 必须是数字")
-    if not Decimal(str(value)).is_finite():
-        raise ValueError("value 不能是 NaN 或无穷大；量不出来就不要登记")
-    row = (stage, metric, value, unit, version, lesson, sample_size, note)
+    number = Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+    if not _valid_value(number):
+        raise ValueError("value 必须有限，绝对值小于 10^18，最多 12 位小数")
+    # 数值已经验证，最多 30 位有效数字。去掉多余的尾零，避免超出 PostgreSQL 的 scale。
+    stored = number.normalize(Context(prec=30)) if number else Decimal(0)
+    row = (stage, metric, stored, unit, version, lesson, sample_size, note)
     if conn is not None:
         return conn.execute(INSERT, row).fetchone()["id"]
     with db.connect() as own:
@@ -51,8 +63,8 @@ def read(*, stage=None, lesson=None, history=20, conn=None):
         key = (row["stage"], row["metric"])
         point = {k: row[k] for k in ("id", "value", "unit", "version", "lesson", "sample_size",
                                      "note", "recorded_at")}
-        if isinstance(point["value"], Decimal) and not point["value"].is_finite():
-            # 库里万一有 NaN、无穷大（迁移 0007 之前进来的），当作没有值，不让整个接口失败。
+        if isinstance(point["value"], Decimal) and not _valid_value(point["value"]):
+            # 保留历史行，无法表示的旧指标和非有限值按无效值展示。
             point["value"], point["invalid"] = None, True
         if key not in items:
             items[key] = {"stage": row["stage"], "metric": row["metric"], "unit": row["unit"],

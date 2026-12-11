@@ -21,7 +21,10 @@ export async function readEventStream(stream, onEvent) {
     }
   };
   for (;;) {
-    const { value, done } = await reader.read();
+    const { value, done } = await reader.read().catch(cause => {
+      if (cause?.name === "AbortError") throw cause;
+      throw incomplete(cause);
+    });
     if (done) break;
     buffer += value.replaceAll("\r\n", "\n");
     let end;
@@ -35,6 +38,6 @@ export async function readEventStream(stream, onEvent) {
   throw incomplete();
 }
 
-function incomplete() {
-  return Object.assign(new Error("回答没有传完，连接中断了"), { incomplete: true });
+function incomplete(cause) {
+  return Object.assign(new Error("回答没有传完，连接中断了", { cause }), { incomplete: true });
 }

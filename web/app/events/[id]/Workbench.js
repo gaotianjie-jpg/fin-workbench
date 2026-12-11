@@ -94,7 +94,7 @@ export default function Workbench({ announcementId, canExtract, versions, initia
             onRowClick={row => {
               if (Number.isInteger(row.evidence?.page)) {
                 setField(row.name);
-                setTarget({ page: row.evidence.page, quote: plainText(row.evidence.quote) || "" });
+                setTarget({ ...row.evidence, value: plainText(row.evidence.value), quote: plainText(row.evidence.quote) || "" });
               }
             }} />
         </>}

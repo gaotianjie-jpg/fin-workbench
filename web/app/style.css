@@ -112,6 +112,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .pdf-frame .loading { color: white } .pdf-frame .error-note { margin: 1rem }
 .pdf-sheet { position: relative; margin: 0 auto; background: white; box-shadow: 0 1px 6px rgba(0, 0, 0, .35) }
 .pdf-sheet canvas { display: block }
+.pdf-excerpt { padding: .4rem .75rem; white-space: pre-wrap; overflow-wrap: anywhere }
 .pdf-mark { position: absolute; background: var(--mark); outline: 2px solid #e0a800; border-radius: 2px; pointer-events: none; mix-blend-mode: multiply }
 .prompt-editor { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1.25rem; align-items: start }
 .prompt-write textarea { width: 100%; min-height: 60vh; resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace; font-size: .875rem; line-height: 1.7 }

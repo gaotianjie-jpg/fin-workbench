@@ -240,6 +240,152 @@ class ReviewRegressionTests(LLMBase):
         body += "data: [DONE]\n\n" if done else ""
         self.reply = lambda request: httpx.Response(200, headers=headers, content=body.encode())
 
+    def test_error_frame_records_its_own_bill(self):
+        usage = {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.11}
+        self.stream_reply({"error": {"code": 429}, "usage": usage})
+        with self.assertRaises(llm.LLMRateLimited):
+            llm.chat(ASK, route="demo", purpose="qa", stream=True)
+        (row,) = self.rows
+        self.assertEqual([row[k] for k in ("status", "input_tokens", "output_tokens", "cost_usd")],
+                         ["rate_limited", 3, 2, Decimal("0.11")])
+
+    def test_interrupted_transport_preserves_partial_bill_and_announces_incomplete(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        class Broken(httpx.SyncByteStream):
+            def __iter__(self):
+                chunk = {**delta(content="半句"), "usage": {"cost": 0.11}}
+                yield f"data: {json.dumps(chunk)}\n\n".encode()
+                raise httpx.RemoteProtocolError("transfer interrupted")
+
+        self.reply = lambda request: httpx.Response(200, stream=Broken())
+        with self.assertRaises(llm.LLMIncomplete):
+            llm.chat(ASK, route="demo", purpose="qa", stream=True)
+        (row,) = self.rows
+        self.assertEqual((row["status"], row["cost_usd"]), ("incomplete", Decimal("0.11")))
+        app = FastAPI()
+
+        @app.get("/ask")
+        def ask():
+            return llm.sse(llm.chat_stream(ASK, route="demo", purpose="qa"))
+
+        lines = TestClient(app).get("/ask").text.strip().split("\n\n")
+        self.assertEqual(json.loads(lines[-1][5:])["incomplete"], True)
+
+    def test_nonstream_body_cut_after_200_has_incomplete_status_and_header_bill(self):
+        class Broken(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b'{"choices":['
+                raise httpx.ReadError("connection reset")
+
+        self.reply = lambda r: httpx.Response(200, headers=HEADERS, stream=Broken())
+        with self.assertRaises(llm.LLMIncomplete):
+            llm.chat(ASK, route="demo", purpose="qa")
+        (row,) = self.rows
+        self.assertEqual((row["status"], row["cost_usd"]), ("incomplete", Decimal("0.00001546")))
+
+    def test_invalid_numeric_fields_in_either_mode_record_exactly_one_failure(self):
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "cost"):
+            invalid = [{}, [], True, -1, 10**30, "1e25", "1"]
+            if key != "cost":
+                invalid.append(1.25)
+            for value in invalid:
+                usage = ({"completion_tokens_details": {key: value}} if key == "reasoning_tokens"
+                         else {key: value})
+                for stream in (False, True):
+                    with self.subTest(key=key, value=value, stream=stream):
+                        if stream:
+                            self.stream_reply(delta(content="答"), {"usage": usage})
+                        else:
+                            self.reply = lambda r, u=usage: httpx.Response(200, json=completion("答", u))
+                        before = len(self.rows)
+                        with self.assertRaises(llm.LLMBadResponse):
+                            llm.chat(ASK, route="demo", purpose="qa", stream=stream)
+                        self.assertEqual([r["status"] for r in self.rows[before:]], ["bad_response"])
+
+    def test_malformed_intermediate_bill_cannot_be_hidden_by_later_usage_or_abandonment(self):
+        self.stream_reply({**delta(content="答"), "usage": {"cost": "1"}},
+                          {"usage": {"cost": 0.1}})
+        events = llm.chat_stream(ASK, route="demo", purpose="qa").events()
+        with self.assertRaises(llm.LLMBadResponse):
+            next(events)
+        (row,) = self.rows
+        self.assertEqual(row["status"], "bad_response")
+
+    def test_invalid_cost_header_keeps_valid_body_token_counts(self):
+        self.reply = lambda r: httpx.Response(200, headers={"x-litellm-response-cost": "9e50"},
+                                              json=completion("答", {"prompt_tokens": 3}))
+        with self.assertRaises(llm.LLMBadResponse):
+            llm.chat(ASK, route="demo", purpose="qa")
+        (row,) = self.rows
+        self.assertEqual((row["status"], row["input_tokens"], row["cost_usd"]), ("bad_response", 3, None))
+
+    def test_clean_model_metadata_messages_and_stream_text(self):
+        envelope = completion("半\ud800句\x00", reasoning_content="思\udfff考")
+        envelope["model"] = "名\udfff字\x00"
+        self.reply = lambda r: httpx.Response(200, content=json.dumps(envelope))
+        answer = llm.chat(ASK, route="demo", purpose="qa")
+        self.assertEqual((answer.text, answer.reasoning, answer.model, self.rows[-1]["model"]),
+                         ("半�句�", "思�考", "名�字�", "名�字�"))
+        chunk = delta(content="半\ud800句\x00", reasoning_content="思\udfff考")
+        self.reply = lambda r: httpx.Response(200, content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+        running = llm.chat_stream(ASK, route="demo", purpose="qa")
+        self.assertEqual(list(running.events()), [("reasoning", "思�考"), ("text", "半�句�")])
+
+    def test_deep_json_output_records_bad_response_without_recursion_error(self):
+        self.reply = lambda r: httpx.Response(200, json=completion("[" * 12_000 + "]" * 12_000))
+        with self.assertRaises(llm.LLMBadResponse):
+            llm.chat(ASK, route="demo", purpose="qa", json_mode=True)
+        (row,) = self.rows
+        self.assertEqual(row["status"], "bad_response")
+
+    def test_first_text_is_timed_when_chunk_arrives_before_consumer_resumes(self):
+        self.stream_reply(delta(reasoning_content="想", content="答"))
+        clock = 1000
+        with patch.object(llm._Call, "elapsed_ms", lambda call: clock):
+            running = llm.chat_stream(ASK, route="demo", purpose="qa")
+            events = running.events()
+            self.assertEqual(next(events), ("reasoning", "想"))
+            clock += 130
+            self.assertEqual(list(events), [("text", "答")])
+        self.assertEqual(running.result.ttft_ms, 1000)
+
+    def test_done_without_answer_tool_or_usage_is_bad_response(self):
+        empty = ((), (delta(role="assistant"),), ({"usage": {}},),
+                 ({"usage": {"completion_tokens_details": {}}},), ({"usage": {"provider": "demo"}},))
+        for chunks in empty:
+            self.stream_reply(*chunks)
+            with self.assertRaises(llm.LLMBadResponse):
+                llm.chat(ASK, route="demo", purpose="qa", stream=True)
+        self.assertEqual([row["status"] for row in self.rows], ["bad_response"] * len(empty))
+        self.stream_reply({"usage": {"prompt_tokens": 0}})
+        self.assertEqual(llm.chat(ASK, route="demo", purpose="qa", stream=True).input_tokens, 0)
+
+    def test_cost_source_depends_on_mode_including_real_zero(self):
+        for stream, header, bill, expected in (
+            (False, "0.02", 0.11, Decimal("0.02")), (False, "0", 0.11, Decimal(0)),
+            (False, None, 0.11, Decimal("0.11")), (True, "0", None, None),
+            (True, "0.02", 0, Decimal(0)), (True, None, 0.11, Decimal("0.11")),
+        ):
+            with self.subTest(stream=stream, header=header, bill=bill):
+                headers = {} if header is None else {"x-litellm-response-cost": header}
+                usage = {"completion_tokens": 2, "cost": bill}
+                if stream:
+                    self.stream_reply(delta(content="答"), {"usage": usage}, headers=headers)
+                else:
+                    self.reply = lambda r, h=headers, u=usage: httpx.Response(200, headers=h, json=completion("答", u))
+                result = llm.chat(ASK, route="demo", purpose="qa", stream=stream)
+                self.assertEqual((result.cost_usd, self.rows[-1]["cost_usd"]), (expected, expected))
+
+    def test_malformed_nonstream_cost_header_fails_with_a_ledger_row(self):
+        for raw in ("", "oops", "-0.2", "1e25", "NaN"):
+            self.reply = lambda r, cost=raw: httpx.Response(200, headers={"x-litellm-response-cost": cost},
+                                                  json=completion("答", {"cost": 0.1}))
+            with self.subTest(raw=raw), self.assertRaises(llm.LLMBadResponse):
+                llm.chat(ASK, route="demo", purpose="qa")
+        self.assertEqual([row["status"] for row in self.rows], ["bad_response"] * 5)
+
     def test_stream_that_stops_without_an_end_marker_is_incomplete_not_ok(self):
         usage = {"prompt_tokens": 5, "completion_tokens": 6, "cost": 0.11}
         self.stream_reply(delta(content="半句"), {"choices": [], "usage": usage}, done=False)
@@ -282,12 +428,12 @@ class ReviewRegressionTests(LLMBase):
         with self.assertRaises(llm.LLMBadResponse):
             list(llm.chat_stream(ASK, route="demo", purpose="qa"))
         self.assertEqual(self.rows[-1]["cost_usd"], Decimal("0.11"))
-        # 用量里没有费用时退回响应头里的费用。
+        # 流式费用只能来自已到达的账单，即便提前退出。
         self.stream_reply(delta(content="一"), delta(content="二"), headers={**HEADERS, "x-litellm-response-cost": "0.02"})
         events = llm.chat_stream(ASK, route="demo", purpose="qa").events()
         next(events)
         events.close()
-        self.assertEqual(self.rows[-1]["cost_usd"], Decimal("0.02"))
+        self.assertIsNone(self.rows[-1]["cost_usd"])
         self.assertEqual(len(self.rows), 4)
 
     def test_malformed_usage_is_one_bad_response_row_never_a_bare_exception(self):

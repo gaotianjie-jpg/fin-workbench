@@ -109,6 +109,10 @@ class CatalogApiTests(unittest.TestCase):
         self.assertIn("inline", response.headers["content-disposition"])
         # 同一个地址在不同回放时点该不该给是会变的，浏览器不许留着复用。
         self.assertEqual(response.headers["cache-control"], "no-store")
+        with patch.object(api, "open_original", opened):
+            ranged = self.client.get("/announcements/demo-1/pdf", headers={"Range": "bytes=0-3"})
+        self.assertEqual((ranged.status_code, ranged.content), (200, response.content))
+        self.assertNotIn("content-range", ranged.headers)
 
         @contextmanager
         def missing(item):

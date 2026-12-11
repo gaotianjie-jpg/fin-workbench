@@ -268,8 +268,8 @@ class NotifierTests(unittest.TestCase):
         last = self.notifier.poll("http://b", 0, send=sent.append, read=read)
         self.assertEqual(([item["id"] for item in sent], last), ([4, 5], 5))
         self.assertEqual(self.notifier.poll("http://b", last, send=sent.append, read=read), 5)
-        # 每轮都取到空为止：第一轮问两次（0、5），第二轮问一次（5）。
-        self.assertEqual((len(sent), asked), (2, [("http://b", 0), ("http://b", 5), ("http://b", 5)]))
+        # 每轮重新扫描未确认记录，靠发送记录去重，迟提交的小编号也能发现。
+        self.assertEqual((len(sent), asked), (2, [("http://b", 0), ("http://b", 5)] * 2))
 
     def test_notification_text_is_passed_as_arguments_not_script(self):
         alert = {"id": 1, "level": "warning", "source": "dev", "title": '带"引号"的标题', "detail": "详情"}
@@ -373,10 +373,31 @@ class ReviewEffectTests(unittest.TestCase):
                 effects.record("extract", "通过率", bad, conn=conn)
         conn.execute.assert_not_called()
 
+    def test_effect_magnitude_and_scale_are_checked_before_insert(self):
+        conn = MagicMock()
+        for bad in (Decimal("1" + "0" * 390 + ".5"), 10**18, Decimal("-1e18"),
+                    Decimal("1e-13")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                effects.record("extract", "耗时", bad, conn=conn)
+        conn.execute.assert_not_called()
+        for good in (Decimal("999999999999999999.999999999999"), Decimal("1.0000000000000")):
+            effects.record("extract", "耗时", good, conn=conn)
+        self.assertEqual(conn.execute.call_count, 2)
+
+    def test_valid_effect_with_redundant_zeros_fits_database_scale(self):
+        conn = MagicMock()
+        for value in (Decimal("1." + "0" * 20000), Decimal("0e-20000"),
+                      Decimal("999999999999999999.9999999999990")):
+            effects.record("extract", "耗时", value, conn=conn)
+            stored = conn.execute.call_args.args[1][2]
+            self.assertEqual(stored, value)
+            self.assertGreaterEqual(stored.as_tuple().exponent, -12)
+
     def test_reading_a_bad_row_does_not_take_the_endpoint_down(self):
         row = {"id": 1, "stage": "extract", "metric": "坏指标", "unit": "%", "version": "", "lesson": None,
                "sample_size": None, "note": None, "recorded_at": datetime(2026, 12, 10, tzinfo=UTC)}
-        rows = [{**row, "id": 3, "value": Decimal("NaN")}, {**row, "id": 2, "value": Decimal("Infinity")},
+        rows = [{**row, "id": 4, "value": Decimal("1" + "0" * 390 + ".5")},
+                {**row, "id": 3, "value": Decimal("NaN")}, {**row, "id": 2, "value": Decimal("Infinity")},
                 {**row, "id": 1, "value": Decimal("91.7")}]
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = rows
@@ -386,11 +407,12 @@ class ReviewEffectTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         (item,) = response.json()["items"]
         self.assertEqual((item["latest"]["value"], item["latest"]["invalid"]), (None, True))
-        self.assertEqual([point["value"] for point in item["history"]], [None, None, 91.7])
-        self.assertNotIn("invalid", item["history"][2])
+        self.assertEqual([point["value"] for point in item["history"]], [None, None, None, 91.7])
+        self.assertNotIn("invalid", item["history"][3])
 
     def test_model_call_listings_survive_bad_numbers_too(self):
-        bad = [{"id": 1, "purpose": "qa", "cost_usd": Decimal("NaN"), "cost_avg": Decimal("Infinity"), "total_ms": 5}]
+        bad = [{"id": 1, "purpose": "qa", "cost_usd": Decimal("NaN"), "cost_avg": Decimal("Infinity"),
+                "cost_total": Decimal("1" + "0" * 390 + ".5"), "total_ms": 5}]
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = [dict(bad[0])]
         client = TestClient(main.app)
@@ -401,6 +423,7 @@ class ReviewEffectTests(unittest.TestCase):
             stats = client.get("/llm/stats")
         for response in (calls, stats):
             self.assertEqual(response.status_code, 200)
+            self.assertIsNone(response.json()["items"][0]["cost_total"])
             self.assertEqual((response.json()["items"][0]["cost_usd"], response.json()["items"][0]["total_ms"]), (None, 5))
 
     def test_sample_cost_average_only_counts_calls_with_a_known_cost(self):
