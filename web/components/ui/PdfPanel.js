@@ -11,6 +11,13 @@ import { findQuote, positionedQuote, visualWidth } from "../../lib/textmatch";
 const ASSETS = "/pdfjs/";
 const ZOOMS = [0.6, 0.8, 1, 1.25, 1.5, 2, 2.5];
 
+// 关掉一份打开的原件。pdf.js 6 的文档对象自己没有 destroy，要经它的加载任务销毁；
+// 直接调 doc.destroy() 会在离开页面时抛错，整页变成"加载不出来"。
+function close(doc) {
+  const task = doc?.loadingTask ?? doc;
+  if (typeof task?.destroy === "function") task.destroy();
+}
+
 export function PdfPanel({ announcementId, target, height = "75vh" }) {
   const frame = useRef(null);
   const canvas = useRef(null);
@@ -47,11 +54,11 @@ export function PdfPanel({ announcementId, target, height = "75vh" }) {
         data, cMapUrl: ASSETS + "cmaps/", cMapPacked: true, standardFontDataUrl: ASSETS + "standard_fonts/",
         wasmUrl: ASSETS + "wasm/", iccUrl: ASSETS + "iccs/",
       }).promise;
-      if (cancelled) return opened.destroy();
+      if (cancelled) return close(opened);
       setDoc(opened);
       setState({ status: "ready", message: "" });
     })().catch(failure => { if (!cancelled) setState({ status: "error", message: failure.message }); });
-    return () => { cancelled = true; opened?.destroy(); };
+    return () => { cancelled = true; close(opened); };
   }, [announcementId]);
 
   // 外面点了某个字段：翻到它的页。
