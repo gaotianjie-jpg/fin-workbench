@@ -17,6 +17,7 @@ export default function Judge({ doc }) {
 
   function focus(cell) {
     setActive(cell.field);
+    // 只给页码和原句，让阅读器按文字去找并画黄框。实测带上确切位置时，有的原件映射不到 PDF 文字层、画不出框。
     setTarget(cell.cell?.page ? { page: cell.cell.page, quote: cell.cell.quote } : null);
   }
 

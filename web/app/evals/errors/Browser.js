@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Card, DataTable, PdfPanel, Stat, StatGrid, Tag } from "../../../components/ui";
 import { routeName } from "../_components/format";
 
@@ -11,8 +11,12 @@ export default function Browser({ data }) {
   const [open, setOpen] = useState(data.groups[0]?.key || null);
   const [picked, setPicked] = useState(null);
   const group = data.groups.find(item => item.key === open);
-  const target = picked && (picked.got_cell?.page ? { page: picked.got_cell.page, quote: picked.got_cell.quote }
-    : picked.answer_cell?.page ? { page: picked.answer_cell.page, quote: picked.answer_cell.quote } : null);
+  // 模型给了出处就标它的；模型留空的标答案的出处。
+  // 只给页码和原句（按文字找，能画出黄框）；带确切位置时有的原件映射不到 PDF 文字层。
+  const target = useMemo(() => {
+    const shown = picked && (picked.got_cell?.page ? picked.got_cell : picked.answer_cell?.page ? picked.answer_cell : null);
+    return shown ? { page: shown.page, quote: shown.quote } : null;
+  }, [picked]);
   const top = data.groups[0];
 
   return <>

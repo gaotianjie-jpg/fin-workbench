@@ -43,18 +43,28 @@ class GoldError(Exception):
         self.detail = detail
 
 
-def strip_cell(cell):
-    """只留值、页码、原句三样；空格子返回 None。"""
+POSITION_KEYS = ("quote_start", "quote_end", "value_start", "value_end")
+
+
+def strip_cell(cell, *, positions=False):
+    """只留值、页码、原句三样；空格子返回 None。
+
+    positions=True 时带上原句和值在页文字里的确切位置（原件阅读器靠它精确标黄）。
+    金标预填一律不带：埋了错的格位置对不上，带了反而一眼看出哪格被动过。
+    """
     if not isinstance(cell, dict) or cell.get("value") in (None, ""):
         return None
     value, quote, page = cell.get("value"), cell.get("quote"), cell.get("page")
-    return {"value": value if isinstance(value, str) else str(value),
+    kept = {"value": value if isinstance(value, str) else str(value),
             "page": page if type(page) is int else None,
             "quote": quote if isinstance(quote, str) else None}
+    if positions and all(type(cell.get(key)) is int for key in POSITION_KEYS):
+        kept.update({key: cell[key] for key in POSITION_KEYS})
+    return kept
 
 
-def strip_cells(evidence):
-    return {name: strip_cell((evidence or {}).get(name)) for name in FIELDS}
+def strip_cells(evidence, *, positions=False):
+    return {name: strip_cell((evidence or {}).get(name), positions=positions) for name in FIELDS}
 
 
 def prefill(*, route="buyback", prompt_version="ref", concurrency=4, progress=None):

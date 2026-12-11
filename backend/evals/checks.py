@@ -429,7 +429,8 @@ def reconcile_doc(batch_id, announcement_id, conn=None):
     ids = found["ids"]
     at = ids.index(announcement_id)
     evidence = (row and row["evidence"]) or {}
-    cells = [{"field": name, "label": FIELD_LABELS[name], "cell": gold.strip_cell(evidence.get(name)),
+    cells = [{"field": name, "label": FIELD_LABELS[name],
+              "cell": gold.strip_cell(evidence.get(name), positions=True),
               "verdict": verdicts.get((announcement_id, name), {}).get("verdict"),
               "note": verdicts.get((announcement_id, name), {}).get("note")} for name in FIELDS]
     return {

@@ -58,7 +58,7 @@ def agreement(main_id, second_id, conn=None):
         for name in different:
             differs[name] += 1
         if not different:
-            agreed[row["announcement_id"]] = strip_cells(row["evidence"])
+            agreed[row["announcement_id"]] = strip_cells(row["evidence"], positions=True)
     second_done = sum(row["status"] in ("ok", "failed") for row in second.values())
     return {
         "agreed": agreed, "sent": len(sent), "main_verified": len(main_verified),
