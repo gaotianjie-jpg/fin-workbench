@@ -1,0 +1,44 @@
+services:
+  airflow:
+    image: apache/airflow:3.4.0
+    pull_policy: never
+    profiles: [lesson-10]
+    init: true
+    command: ["bash", "/opt/airflow/workbench-start.sh"]
+    ports:
+      - "127.0.0.1:${SCHEDULING_UI_PORT:-8205}:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Shanghai
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "${SCHEDULING_LOCAL_LOGIN:-false}"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "operator:op"
+      AIRFLOW__API__WORKERS: "1"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "${AIRFLOW_META_URL:-}"
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "10"
+      AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+      AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "15"
+      AIRFLOW__METRICS__STATSD_ON: "false"
+      PYTHONPATH: /opt/airflow/plugins
+      SCHEDULING_FAST_DEMO: "${SCHEDULING_FAST_DEMO:-0}"
+      SCHEDULING_DEV: "${SCHEDULING_DEV:-0}"
+      SCHEDULING_BACKEND_URL: "${SCHEDULING_BACKEND_URL:-http://backend:8000}"
+      SCHEDULING_DEFAULT_MODE: "${SCHEDULING_DEFAULT_MODE:-archive}"
+      SCHEDULING_INTERNAL_TOKEN: "${SCHEDULING_INTERNAL_TOKEN:-}"
+      SCHEDULING_FIRST_DAY: "${SCHEDULING_FIRST_DAY:-2026-12-10}"
+    volumes:
+      - ./infra/airflow/dags:/opt/airflow/dags:ro
+      - ./infra/airflow/plugins:/opt/airflow/plugins:ro
+      - ./infra/airflow/start.sh:/opt/airflow/workbench-start.sh:ro
+      - lesson10-airflow-home:/opt/airflow
+      - lesson10-airflow-logs:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://localhost:8080/api/v2/monitor/health')); assert all(d[k]['status']=='healthy' for k in ('metadatabase','scheduler','dag_processor','triggerer'))"]
+      interval: 8s
+      timeout: 5s
+      retries: 20
+      start_period: 35s
+volumes:
+  lesson10-airflow-home: {}
+  lesson10-airflow-logs: {}

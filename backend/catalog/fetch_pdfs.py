@@ -16,24 +16,30 @@ GONE = (403, 404, 410)
 
 # 按编号的散列排序：顺序固定又与时间无关，任何一段前缀都是全体的随机样本，
 # 中断后重跑从没下完的地方接着来。
-PENDING = """
+_PENDING = """
     SELECT announcement_id, official_url, announcement_time_ms
     FROM raw_announcements
-    WHERE topic = %s AND sha256 IS NULL
+    WHERE topic = %s AND sha256 IS NULL {window}
     ORDER BY md5(announcement_id)
     LIMIT %s
 """
+PENDING = _PENDING.format(window="")
+PENDING_WINDOW = _PENDING.format(window="AND announced_at >= %s AND announced_at < %s")
 SAVE = """
     UPDATE raw_announcements SET local_path = %s, sha256 = %s
     WHERE announcement_id = %s AND sha256 IS NULL
 """
 
 
-def fetch(conn, source, root_fd, topic, limit, batch=200, report=print):
+def fetch(conn, source, root_fd, topic, limit, batch=200, report=print, record_failure=None, *,
+          window=None):
     """返回（已归档份数，失败的编号和原因）。单份失败记下来继续，不让整批作废。"""
+    # 调度器只下载运行日期窗口内的原件；原有命令仍扫描整个主题。
+    pending = PENDING_WINDOW if window is not None else PENDING
     done, failed = 0, {}
     while done < limit:
-        rows = conn.execute(PENDING, (topic, min(batch, limit - done) + len(failed))).fetchall()
+        params = (topic, *(window or ()), min(batch, limit - done) + len(failed))
+        rows = conn.execute(pending, params).fetchall()
         rows = [row for row in rows if row[0] not in failed][: limit - done]
         if not rows:
             break
@@ -62,6 +68,8 @@ def fetch(conn, source, root_fd, topic, limit, batch=200, report=print):
                 report(f"{announcement_id} 下载失败，{wait} 秒后重试", flush=True)
                 sleep(wait)
             if saved is None:
+                if record_failure is not None:
+                    record_failure(announcement_id, failed[announcement_id])
                 continue
             conn.execute(SAVE, (saved.local_path, saved.sha256, announcement_id))
             done += 1
@@ -90,7 +98,14 @@ def main():
             parser.exit(1, "已有原件下载在跑。\n")
         with (psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn,
               open_pdf_root() as root_fd):
-            done, failed = fetch(conn, CatalogSource(), root_fd, options.topic, options.limit)
+            def record_failure(announcement_id, reason):
+                conn.execute("""
+                    INSERT INTO archive_download_failures (announcement_id,reason)
+                    VALUES (%s,%s) ON CONFLICT DO NOTHING
+                """, (announcement_id, reason))
+
+            done, failed = fetch(conn, CatalogSource(), root_fd, options.topic, options.limit,
+                                 record_failure=record_failure)
     print(f"原件下载结束：归档 {done} 份，失败 {len(failed)} 份。")
     for announcement_id, reason in sorted(failed.items()):
         print(f"  失败 {announcement_id}：{reason}")

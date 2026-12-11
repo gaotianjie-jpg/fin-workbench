@@ -1,0 +1,10 @@
+.comparison {display:grid;grid-template-columns:minmax(240px, 0.95fr) minmax(0,1.65fr);gap:1rem}
+.outputs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.75rem}
+.links {display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}
+.links [aria-current=true] {font-weight:700;text-decoration:underline}
+.tool {min-width:0}
+.tool td {white-space:pre-line}
+.tool small {display:block;font-size:.8em}
+.different {background:#fde4e1;color:#8b2123}
+@media(max-width:900px) {.comparison{grid-template-columns:1fr}}
+@media(max-width:550px) {.outputs{grid-template-columns:1fr}}

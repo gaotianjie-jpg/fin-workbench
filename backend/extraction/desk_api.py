@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from backend.catalog.api import SHANGHAI_DAY, like_pattern
 from backend.common import db
 from backend.common.context import Context
+from backend.pit import chains
 
 from . import dictionary as dictionaries
 
@@ -179,7 +180,7 @@ def radar(
 
 
 @router.get("/buyback/announcements/{announcement_id}/events")
-def announcement_events(announcement_id: str, ctx: Context):
+def announcement_events(announcement_id: str, ctx: Context, event_id: int | None = None):
     """这份公告已经入库的抽取结果（各提示词版本、各模型），以及它所在那一轮回购的各个版本。
 
     同一轮按"证券代码 + 首次预案日"认；首次预案日没抽出来的公告自成一轮。
@@ -193,14 +194,18 @@ def announcement_events(announcement_id: str, ctx: Context):
         """, (dictionaries.BASE, announcement_id)).fetchall()
         round_rows = []
         current = next((event for event in events if event["first_plan_date"]), None)
-        if current:
-            round_rows = conn.execute(f"""
-                WITH latest AS ({LATEST})
-                SELECT a.announcement_id, a.title, a.announced_at AS published_at,
-                       (a.sha256 IS NOT NULL) AS has_original, {EVENT_COLUMNS}
-                FROM latest e JOIN raw_announcements a USING (announcement_id)
-                WHERE e.security_code = %s AND e.first_plan_date = %s
-                ORDER BY a.announced_at, a.announcement_id
-            """, (current["security_code"], current["first_plan_date"])).fetchall()
+        if event_id is not None:
+            # 从回放中的证据链接进入，用该版模型认定的轮次和当时生效的版本表。
+            current = next((event for event in events if event["id"] == event_id), None)
+            if current is None:
+                raise HTTPException(404, "找不到这份公告的指定抽取版本")
+            if current["first_plan_date"]:
+                round_rows = chains.history(conn, current["security_code"], current["first_plan_date"])
+        elif current:
+            round_rows = chains.radar_history(conn, current["security_code"], current["first_plan_date"])
+        elif not events and not conn.execute(
+            "SELECT 1 FROM lesson_announcements WHERE announcement_id = %s", (announcement_id,),
+        ).fetchone():
+            raise HTTPException(404, "找不到这份公告，或回放时点还看不到它")
     return {"announcement_id": announcement_id, "events": events, "round": round_rows,
             "first_plan_date": current and current["first_plan_date"]}

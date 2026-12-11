@@ -1,0 +1,4 @@
+[
+  { "href": "/ledger/predict", "label": "预测账本", "order": 50 },
+  { "href": "/ledger/backtest", "label": "回测审查", "order": 60 }
+]

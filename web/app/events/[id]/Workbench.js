@@ -5,28 +5,27 @@ import { useState } from "react";
 import { Card, DataTable, ErrorNote, Field, PdfPanel, Stat, StatGrid, Tag, Verdict } from "../../../components/ui";
 import { api } from "../../../lib/client";
 import { amountRange, evidenceTarget, FIELDS, formatYuan, MONEY } from "../../../lib/buyback";
-import { formatDate, formatMs, formatNumber, formatUsd, plainText } from "../../../lib/format";
+import { formatDate, formatMs, formatNumber, formatTime, formatUsd, plainText } from "../../../lib/format";
 
 const ROUTES = [["buyback", "千问（主力）"], ["buyback-deepseek", "DeepSeek（第二家）"]];
 
 // 核验页的主体：左边选提示词版本和模型抽字段，逐个字段判对错；右边是原件，点字段翻到原句。
-// events 是这份公告已经入库的抽取结果（新的在前），round 是它所在那一轮回购的各个版本。
+// keptEvent 是选中或最新的一份入库抽取结果，round 是当时可见的回购版本链。
 export default function Workbench({ announcementId, canExtract, versions, initialTarget = null,
-  dictionaries = [], bindings = {}, events = [], round = [] }) {
+  dictionaries = [], bindings = {}, keptEvent, initialField = null, round = [] }) {
   const usable = versions.filter(item => !item.placeholder);
   const [version, setVersion] = useState(usable[0]?.version || "v1");
   const [route, setRoute] = useState(ROUTES[0][0]);
   const [dictionary, setDictionary] = useState(""); // 空 = 跟提示词走
   const [fresh, setFresh] = useState(null);
-  // 还没点抽取时，先把库里最新的一行摆出来，字段照样能点、能判对错。
-  const kept = events[0] ? { fields: Object.fromEntries(FIELDS.map(([name]) => [name, events[0][name]])), evidence: events[0].evidence,
-    prompt_version: events[0].prompt_version, model: events[0].model, dictionary_version: events[0].dictionary_version, kept: events[0] } : null;
+  const kept = keptEvent ? { fields: Object.fromEntries(FIELDS.map(([name]) => [name, keptEvent[name]])), evidence: keptEvent.evidence,
+    prompt_version: keptEvent.prompt_version, model: keptEvent.model, dictionary_version: keptEvent.dictionary_version, kept: keptEvent } : null;
   const result = fresh || kept;
   const setResult = setFresh;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [target, setTarget] = useState(initialTarget);
-  const [field, setField] = useState(null);
+  const [field, setField] = useState(initialField);
 
   async function extract() {
     setBusy(true);
@@ -114,6 +113,7 @@ export default function Workbench({ announcementId, canExtract, versions, initia
       {round.length > 0 && <Card title="同一轮回购的各个版本" note={`同一轮按“证券代码 + 首次预案日（${formatDate(round[0].first_plan_date)}）”认，从早到晚排。点标题看那一份。`}>
         <DataTable rowKey="announcement_id" rows={round} activeKey={announcementId} columns={[
           { key: "published_at", title: "挂网日期", width: "6.5rem", render: item => formatDate(item.published_at) },
+          { key: "available_at", title: "可用时刻", render: item => formatTime(item.available_at) },
           { key: "stage", title: "阶段", width: "6rem", render: item => item.stage || "—" },
           { key: "title", title: "公告", render: item => item.announcement_id === announcementId ? <b>{item.title}（本份）</b>
             : <Link href={`/events/${encodeURIComponent(item.announcement_id)}`}>{item.title}</Link> },
@@ -121,7 +121,7 @@ export default function Workbench({ announcementId, canExtract, versions, initia
           { key: "repurchased_amount", title: "已回购", render: item => formatYuan(item.repurchased_amount) },
         ]} />
       </Card>}
-      {events.length > 0 && round.length === 0 && <p className="muted">这份公告没抽出首次预案日，暂时串不进任何一轮回购。</p>}
+      {keptEvent && !keptEvent.first_plan_date && round.length === 0 && <p className="muted">这份公告没抽出首次预案日，暂时串不进任何一轮回购。</p>}
     </div>
     <div className="split-right">
       <PdfPanel announcementId={announcementId} target={target} />

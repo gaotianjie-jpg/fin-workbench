@@ -26,6 +26,10 @@ def money(value):
     return "未知" if value is None else f"${float(value):.4f}"
 
 
+def measured(value, unit):
+    return "未知" if value is None else f"{value:.0f} {unit}"
+
+
 def duration(seconds):
     if seconds is None:
         return "未知"
@@ -43,18 +47,20 @@ def print_summary(summary):
           f"没法抽（没原件等）{summary['unavailable']}，还没跑 {summary['pending']}；已处理 {done}")
     if summary["ok"]:
         print(f"  整份核对通过 {summary['verified']}/{summary['ok']} = {summary['verify_rate']:.0%}")
-        print(f"  单份平均：输入 {summary['input_tokens_avg'] or 0:.0f} token，"
-              f"输出 {summary['output_tokens_avg'] or 0:.0f} token，{money(summary['cost_avg'])}"
-              f"（{summary['cost_known']}/{summary['ok']} 份有费用数据）；合计 {money(summary['cost_total'])}")
-        print(f"  首字延迟 中位 {summary['ttft_ms_p50'] or 0:.0f} 毫秒 / 95 分位 {summary['ttft_ms_p95'] or 0:.0f} 毫秒；"
-              f"总耗时 中位 {summary['total_ms_p50'] or 0:.0f} 毫秒 / 95 分位 {summary['total_ms_p95'] or 0:.0f} 毫秒")
+        print(f"  单份平均：输入 {measured(summary['input_tokens_avg'], 'token')}（{summary['input_known']} 份），"
+              f"输出 {measured(summary['output_tokens_avg'], 'token')}（{summary['output_known']} 份），"
+              f"费用 {money(summary['cost_avg'])}（{summary['cost_known']}/{summary['ok']} 份）；"
+              f"已知费用小计 {money(summary['cost_total'])}")
+        print(f"  首字延迟（{summary['ttft_known']} 份）中位 {measured(summary['ttft_ms_p50'], '毫秒')} / "
+              f"95 分位 {measured(summary['ttft_ms_p95'], '毫秒')}；总耗时（{summary['time_known']} 份）"
+              f"中位 {measured(summary['total_ms_p50'], '毫秒')} / 95 分位 {measured(summary['total_ms_p95'], '毫秒')}")
     if summary["status"] != "finished" or summary["failed"]:
         print(f"  续跑：make extract-batch RESUME={summary['run_id']}")
 
 
 def print_estimate(found, count, route):
     if found is None:
-        print(f"估算：{route} 还没有跑过的样本可参考。加 PILOT=5 先真跑 5 份再估。")
+        print(f"估算：{route} 可用的费用或耗时样本不足，预计费用和耗时未知。加 PILOT=5 可先试跑再估。")
         return
     print(f"估算（按{found['basis']}）：{count} 份约 {money(found['cost_usd'])}，"
           f"约 {duration(found['seconds'])}（单份 {money(found['cost_per_doc_usd'])}、"
@@ -95,6 +101,9 @@ def extract_batch(options):
     print_estimate(found, len(ids), options.route)
     if options.dry_run:
         return 0
+    if found is None and options.max_cost is not None:
+        print(f"预计费用未知，无法核对 MAX_COST={options.max_cost} 美元，没有开跑。")
+        return 2
     if found and options.max_cost is not None and found["cost_usd"] > options.max_cost:
         print(f"预计费用超过 MAX_COST={options.max_cost} 美元，没有开跑。")
         return 2
@@ -457,16 +466,17 @@ def prepare_06(options):
         silver_docs = min(options.silver_limit, conn.execute(
             "SELECT count(*) AS n FROM eval_silver WHERE split = 'daily'").fetchone()["n"])
         calls = gold_docs * options.runs + silver_docs
-        total = 0.0
+        costs = []
         print(f"每个候选 {calls} 次调用（金标 {gold_docs} 份 × {options.runs} 遍，加银标 {silver_docs} 份）：")
         for key in keys:
             candidate = config.CANDIDATE[key]
             found = runner.estimate(calls, route=candidate["route"], thinking=candidate["thinking"],
                                     prompt_version=options.prompt_version, concurrency=options.concurrency, conn=conn)
-            total += found["cost_usd"] if found else 0
+            if found:
+                costs.append(found["cost_usd"])
             print(f"  {candidate['label']}：", end="")
             print_estimate(found, calls, candidate["route"])
-    print(f"有样本可估的候选合计约 {money(total)}。")
+    print(f"可估费用的候选 {len(costs)}/{len(keys)} 个，合计约 {money(sum(costs) if costs else None)}。")
     if options.dry_run:
         return 0
     found = selection.run_selection(

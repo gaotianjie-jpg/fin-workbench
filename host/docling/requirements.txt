@@ -1,0 +1,2 @@
+# Docling 解析批处理（跑在宿主机上，不进后端容器）。torch 等大依赖由 docling 带入。
+docling==2.157.0

@@ -2,11 +2,13 @@
 
 import threading
 import time
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest import TestCase
 from unittest.mock import patch
 
 from backend.common import llm
-from backend.evals import runner
+from backend.evals import cli, runner
 from backend.extraction import ExtractionUnavailable
 from tests.evals_support import DatabaseCase, cells, result
 
@@ -149,6 +151,34 @@ class RunnerDatabaseTests(DatabaseCase):
         self.assertAlmostEqual(found["cost_usd"], 2.0)
         self.assertAlmostEqual(found["seconds"], 1500)
         self.assertEqual(found["samples"], 8)
+
+    def test_missing_readings_and_measured_zero_have_different_estimates_and_reports(self):
+        route = self.tag
+        run_id = runner.create_run(self.spec(route=route))
+        self.conn.execute("UPDATE eval_run_items SET status='ok' WHERE run_id=%s", (run_id,))
+        self.assertIsNone(runner.estimate(100, route=route))
+        summary = runner.summary(run_id)
+        self.assertIsNone(summary["cost_total"])
+        output = StringIO()
+        with redirect_stdout(output):
+            cli.print_summary(summary)
+        for label in ("输入 未知", "输出 未知", "首字延迟（0 份）中位 未知", "已知费用小计 未知"):
+            self.assertIn(label, output.getvalue())
+
+        self.conn.execute("UPDATE eval_run_items SET total_ms=1000 WHERE run_id=%s", (run_id,))
+        self.assertIsNone(runner.estimate(100, route=route))
+        self.conn.execute("UPDATE eval_run_items SET cost_usd=0, input_tokens=0, ttft_ms=0 "
+                          "WHERE run_id=%s AND announcement_id=%s", (run_id, self.ids[0]))
+        estimate = runner.estimate(100, route=route)
+        self.assertEqual((estimate["cost_usd"], estimate["cost_known"], estimate["time_known"]), (0, 1, 8))
+        self.assertEqual((estimate["input_tokens_avg"], estimate["output_tokens_avg"]), (0, None))
+        self.assertEqual((estimate["input_known"], estimate["output_known"]), (1, 0))
+        output = StringIO()
+        with redirect_stdout(output):
+            cli.print_estimate(estimate, 100, route)
+            cli.print_summary(runner.summary(run_id))
+        for label in ("1 份有费用、8 份有耗时", "输入 0 token", "首字延迟（1 份）中位 0 毫秒", "已知费用小计 $0.0000"):
+            self.assertIn(label, output.getvalue())
 
     def test_sample_specs(self):
         self.assertEqual(runner.resolve_sample("ids:a,b", self.conn), ["a", "b"])

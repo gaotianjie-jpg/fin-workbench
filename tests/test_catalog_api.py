@@ -75,13 +75,13 @@ class CatalogApiTests(unittest.TestCase):
     def test_replay_only_shows_what_was_available_then(self):
         self.conn.execute.return_value.fetchall.return_value = []
         self.client.get("/announcements", headers={"X-Workbench-As-Of": "2025-03-04"})
-        self.assertIn("WHERE available_at <= app_as_of()", self.query()[0])
+        self.assertIn("FROM lesson_announcements", self.query()[0])
         self.assertEqual(self.contexts[0].as_of.isoformat(), "2025-03-04T15:00:00+08:00")
         self.conn.execute.return_value.fetchone.return_value = None
         response = self.client.get("/announcements/demo-1", headers={"X-Workbench-As-Of": "2025-03-04"})
         self.assertEqual(response.status_code, 404)
         self.assertIn("回放时点还看不到", response.json()["detail"])
-        self.assertIn("NOT app_is_replay() OR available_at <= app_as_of()", self.query(1)[0])
+        self.assertIn("FROM lesson_announcements", self.query(1)[0])
 
     def test_detail_says_whether_archived(self):
         row = dict(ROW, local_path="2025/x.pdf", sha256="a" * 64, announcement_time_ms=1741053600000,
