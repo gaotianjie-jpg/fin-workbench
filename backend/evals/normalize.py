@@ -9,6 +9,8 @@ from decimal import Decimal
 
 from backend.buyback import FIELDS, MONEY_FIELDS, amount_in_yuan, plan_date
 
+SEPARATOR = "；"  # 多选的选项字段，几个选项之间用它隔开（和字段字典里的一致）
+
 FIELD_LABELS = {
     "first_plan_date": "首次预案日", "stage": "阶段", "purpose": "用途", "funding_source": "资金来源",
     "amount_lower": "金额下限", "amount_upper": "金额上限", "price_cap": "价格上限",
@@ -35,6 +37,8 @@ def raw_value(cell):
     if not isinstance(cell, dict):
         return None
     value = cell.get("value")
+    if isinstance(value, list):  # 多选的选项字段，模型给的是选项的数组
+        value = SEPARATOR.join(str(item) for item in value) or None
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     return value
@@ -57,7 +61,8 @@ def normalize(field, cell):
             return plan_date(text).isoformat()
     except (TypeError, ValueError):
         return Invalid(raw)
-    return text
+    # 多选时选项的先后不算数：“甲；乙”和“乙；甲”是一样的答案。
+    return SEPARATOR.join(sorted(part for part in text.split(SEPARATOR) if part))
 
 
 def normalize_all(cells):

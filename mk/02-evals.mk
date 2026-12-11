@@ -37,15 +37,19 @@ extract-batch:
 LESSON ?= 3
 eval:
 	@$(EVALS_RUN) eval --prompt-version "$(VERSION)" --route "$(ROUTE)" --concurrency "$(CONCURRENCY)" \
-	    --lesson "$(LESSON)" $(if $(THINKING),--thinking) $(if $(FRESH),--fresh)
+	    --lesson "$(LESSON)" $(if $(THINKING),--thinking) $(if $(FRESH),--fresh) $(if $(DICT),--dict-version "$(DICT)")
 
 # 第 3 课课前批处理（会真调模型，可断点续跑）：分层抽 20 份金标、用参考版提示词预填、
 # 排银标候选池、两家模型各抽一遍凑银标。
 #   make lesson-03-prepare [TARGET=200] [MAX_CANDIDATES=800] [SEED=20261211] [BEFORE=2026-07-01]
+#   make lesson-03-prepare VERSION=ref-options DICT=<学员第 2 课定的字典版本>
+# 金标和银标的答案要和学员被测的提示词用同一版字段字典：学员定了选项字典，就用带选项的参考版提示词
+# ref-options 加 DICT=那一版来预填；VERSION 缺省是 ref（三格抄原文的 v0 字典）。
 #   make lesson-03-prepare DRY=1        只抽样、估费用，不调模型
 TARGET ?= 200
 lesson-03-prepare:
-	@$(EVALS_RUN) prepare-03 --target "$(TARGET)" --concurrency "$(CONCURRENCY)" \
+	@$(EVALS_RUN) prepare-03 --prompt-version "$(VERSION)" --target "$(TARGET)" --concurrency "$(CONCURRENCY)" \
+	    $(if $(DICT),--dict-version "$(DICT)") \
 	    $(if $(SEED),--seed "$(SEED)") $(if $(BEFORE),--before "$(BEFORE)") \
 	    $(if $(MAX_CANDIDATES),--max-candidates "$(MAX_CANDIDATES)") $(if $(POOL),--pool-size "$(POOL)") \
 	    $(if $(PREFILL_ROUTE),--prefill-route "$(PREFILL_ROUTE)") $(if $(MAIN_ROUTE),--main-route "$(MAIN_ROUTE)") \

@@ -589,12 +589,19 @@ def judge_bias(*, author_runs, judges, limit=20, concurrency=4, progress=None):
 
 # ---- 待审池：网页上点了"错"的 ----
 
-POOL = """
-    SELECT f.id, f.object_id AS announcement_id, f.field, f.note, f.context, f.role_code, f.created_at,
+# 网页上对回购字段点对错的三处：核验页和对表记成 buyback_event_field（对象是公告），
+# 第 2 课的"抽查 10 份"记成 buyback_run_field（对象是那一次调用，公告编号在 context 里）。
+POOL_TYPES = [FEEDBACK_TYPE, "buyback_run_field"]
+LATEST = """
+    SELECT DISTINCT ON (object_type, object_id, field) *,
+           CASE WHEN object_type = 'buyback_run_field' THEN context ->> 'announcement_id' ELSE object_id END
+               AS announcement_id
+    FROM feedback WHERE object_type = ANY(%s) ORDER BY object_type, object_id, field, id DESC
+"""
+POOL = f"""
+    SELECT f.id, f.object_type, f.announcement_id, f.field, f.note, f.context, f.role_code, f.created_at,
            a.title, a.security_name
-    FROM (SELECT DISTINCT ON (object_type, object_id, field) * FROM feedback
-          WHERE object_type = %s ORDER BY object_type, object_id, field, id DESC) f
-    LEFT JOIN raw_announcements a ON a.announcement_id = f.object_id
+    FROM ({LATEST}) f LEFT JOIN raw_announcements a ON a.announcement_id = f.announcement_id
     WHERE f.verdict = 'wrong' ORDER BY f.id DESC LIMIT %s
 """
 
@@ -602,12 +609,10 @@ POOL = """
 def pending_pool(limit=200, conn=None):
     """待审池：每个（公告，字段）最新判定是"错"的，新的在前；并按字段、按原因、按版本汇总。"""
     with connection(conn) as c:
-        rows = c.execute(POOL, (FEEDBACK_TYPE, limit)).fetchall()
-        totals = c.execute("""
-            SELECT count(*) AS judged, count(*) FILTER (WHERE verdict = 'wrong') AS wrong FROM (
-                SELECT DISTINCT ON (object_id, field) verdict FROM feedback
-                WHERE object_type = %s ORDER BY object_id, field, id DESC) latest
-        """, (FEEDBACK_TYPE,)).fetchone()
+        rows = c.execute(POOL, (POOL_TYPES, limit)).fetchall()
+        totals = c.execute(f"""
+            SELECT count(*) AS judged, count(*) FILTER (WHERE verdict = 'wrong') AS wrong FROM ({LATEST}) latest
+        """, (POOL_TYPES,)).fetchone()
     items, by_field, by_reason, by_version = [], {}, {}, {}
     for row in rows:
         context = row["context"] or {}
@@ -619,7 +624,9 @@ def pending_pool(limit=200, conn=None):
             "security_name": row["security_name"], "field": row["field"], "label": label,
             "value": context.get("value"), "prompt_version": context.get("prompt_version"),
             "model": context.get("model"), "note": row["note"], "role": row["role_code"],
-            "created_at": row["created_at"], "source": "对表" if context.get("eval_batch") else "核验页",
+            "created_at": row["created_at"],
+            "source": "抽查 10 份" if row["object_type"] == "buyback_run_field"
+            else "对表" if context.get("eval_batch") else "核验页",
         })
         for table, key in ((by_field, label), (by_reason, reason), (by_version, version)):
             table[key] = table.get(key, 0) + 1

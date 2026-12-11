@@ -16,9 +16,10 @@ from backend import extraction
 from backend.buyback import AMOUNT, FIELDS, MONEY_FIELDS
 from backend.common import db, effects
 from backend.extraction import OriginalUnavailable
+from backend.extraction import dictionary as dictionaries
 
 from . import runner, samples
-from .normalize import FIELD_LABELS, Invalid, normalize
+from .normalize import FIELD_LABELS, SEPARATOR, Invalid, normalize
 from .util import connection, squeeze
 
 CELL_KEYS = ("value", "page", "quote")
@@ -55,6 +56,8 @@ def strip_cell(cell, *, positions=False):
     if not isinstance(cell, dict) or cell.get("value") in (None, ""):
         return None
     value, quote, page = cell.get("value"), cell.get("quote"), cell.get("page")
+    if isinstance(value, list):  # 多选的选项字段
+        value = SEPARATOR.join(str(item) for item in value)
     kept = {"value": value if isinstance(value, str) else str(value),
             "page": page if type(page) is int else None,
             "quote": quote if isinstance(quote, str) else None}
@@ -67,11 +70,16 @@ def strip_cells(evidence, *, positions=False):
     return {name: strip_cell((evidence or {}).get(name), positions=positions) for name in FIELDS}
 
 
-def prefill(*, route="buyback", prompt_version="ref", concurrency=4, progress=None):
-    """用参考版提示词把金标逐份抽一遍，存成预填答案。抽过的不重抽；失败的份再调一次就续上。"""
+def prefill(*, route="buyback", prompt_version="ref", dict_version="", concurrency=4, progress=None):
+    """用参考版提示词把金标逐份抽一遍，存成预填答案。抽过的不重抽；失败的份再调一次就续上。
+
+    dict_version 是字段字典版本：不给就用这版提示词配的那一版。金标要和学员以后被测的提示词用同一版字典，
+    否则选项对不上，分数没有意义。
+    """
     summary = runner.run(runner.RunSpec(
         sample_set=samples.GOLD, prompt_version=prompt_version, route=route, kind="gold_prefill",
-        group_id="gold-prefill", label=f"{prompt_version}/{route}", concurrency=concurrency,
+        dict_version=dict_version, group_id="gold-prefill", label=f"{prompt_version}/{route}",
+        concurrency=concurrency,
     ), progress=progress)
     with db.connect() as conn:
         rows = conn.execute(
@@ -107,7 +115,18 @@ def _swap_unit(value):
     return None
 
 
-def make_trap(kind, fields):
+def other_stage(current, options=None):
+    """换一个不一样的阶段。字典给了选项就从选项里挑（埋进去的也得是合法选项，才看不出破绽）。"""
+    current = "".join(str(current).split())
+    if options:
+        others = [option for option in options if option != current]
+        if others:
+            at = options.index(current) if current in options else 0
+            return others[at % len(others)]
+    return OTHER_STAGE.get(current, "进展")
+
+
+def make_trap(kind, fields, stage_options=None):
     """在一份的预填里埋一种错。返回 {字段: 改后的格子}；这份埋不了这种错返回 None。"""
     filled = {name: cell for name, cell in fields.items() if cell}
     money = [name for name in MONEY_FIELDS if name in filled and name != "price_cap"]
@@ -122,8 +141,7 @@ def make_trap(kind, fields):
         if lower and upper and lower["value"] != upper["value"]:
             return {"amount_lower": upper, "amount_upper": lower}
     if kind == "stage_wrong" and "stage" in filled:
-        current = "".join(filled["stage"]["value"].split())
-        return {"stage": {**filled["stage"], "value": OTHER_STAGE.get(current, "进展")}}
+        return {"stage": {**filled["stage"], "value": other_stage(filled["stage"]["value"], stage_options)}}
     if kind == "zero_for_missing" and filled:
         donor = filled.get("amount_upper") or filled.get("stage") or next(iter(filled.values()))
         for name in ("amount_lower", "repurchased_amount", "amount_upper"):
@@ -148,13 +166,14 @@ def plant_traps(*, seed=samples.DEFAULT_SEED, count=8, conn=None):
             raise GoldError(409, "金标已经开始核定，不能再埋错例")
         docs = c.execute(
             "SELECT announcement_id, fields FROM eval_gold_prefill ORDER BY announcement_id").fetchall()
+        stage_options = _stage_options(c)
         random.Random(seed).shuffle(docs)
         used, planted = set(), 0
         for kind in TRAP_PLAN[:count]:
             for doc in docs:
                 if doc["announcement_id"] in used:
                     continue
-                changes = make_trap(kind, doc["fields"])
+                changes = make_trap(kind, doc["fields"], stage_options)
                 if not changes:
                     continue
                 used.add(doc["announcement_id"])
@@ -168,6 +187,22 @@ def plant_traps(*, seed=samples.DEFAULT_SEED, count=8, conn=None):
                           (Jsonb({**doc["fields"], **changes}), doc["announcement_id"]))
                 break
         return {"planted": planted, "created": True}
+
+
+def _stage_options(conn):
+    """预填用的那版字段字典里，阶段有哪些选项；阶段是抄原文的（没有选项）返回 None。"""
+    run = conn.execute("""
+        SELECT r.prompt_version, r.dict_version FROM eval_gold_prefill p JOIN eval_runs r ON r.id = p.run_id
+        ORDER BY r.id DESC LIMIT 1
+    """).fetchone()
+    if run is None:
+        return None
+    try:
+        found = dictionaries.get(run["dict_version"], conn=conn) if run["dict_version"] \
+            else dictionaries.for_prompt(run["prompt_version"], conn=conn)
+    except dictionaries.DictionaryUnavailable:
+        return None
+    return (found.choices().get("stage") or {}).get("options")
 
 
 DOCS = """

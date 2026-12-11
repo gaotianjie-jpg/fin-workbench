@@ -175,14 +175,15 @@ def prepare_03(options):
                                            concurrency=options.concurrency), count, route)
         return 0
     filled = gold.prefill(route=options.prefill_route, prompt_version=options.prompt_version,
-                          concurrency=options.concurrency, progress=progress_printer())
+                          dict_version=options.dict_version, concurrency=options.concurrency,
+                          progress=progress_printer())
     print_summary(filled)
     print(f"金标预填 {filled['prefilled']} / {len(drawn['items'])} 份")
     if options.target > 0:
         stats = silver.generate(
             target=options.target, main_route=options.main_route, second_route=options.second_route,
-            prompt_version=options.prompt_version, concurrency=options.concurrency,
-            max_candidates=options.max_candidates, seed=options.seed,
+            prompt_version=options.prompt_version, dict_version=options.dict_version,
+            concurrency=options.concurrency, max_candidates=options.max_candidates, seed=options.seed,
             progress=lambda stage, done, total: (done % 20 == 0 or done == total)
             and print(f"  {stage} {done}/{total}", flush=True))
         print_silver(stats)
@@ -253,7 +254,7 @@ def evaluate(options):
     config.check_route(options.route)
     card = cards.baseline(
         options.prompt_version, route=options.route, thinking=options.thinking, fresh=options.fresh,
-        concurrency=options.concurrency, lesson=options.lesson,
+        dict_version=options.dict_version, concurrency=options.concurrency, lesson=options.lesson,
         progress=lambda name, done, total: (done % 20 == 0 or done == total)
         and print(f"  {name} {done}/{total}", flush=True))
     print(card_text(card))
@@ -277,6 +278,8 @@ def register_lesson_03(commands):
     parser = commands.add_parser("prepare-03", help="第 3 课课前批处理：抽金标、预填、生成银标")
     _common(parser)
     parser.add_argument("--prompt-version", default="ref")
+    parser.add_argument("--dict-version", default="",
+                        help="字段字典版本；不给就用这版提示词配的那一版。要和学员被测的提示词用同一版")
     parser.add_argument("--prefill-route", default=config.MAIN_ROUTE)
     parser.add_argument("--main-route", default=config.MAIN_ROUTE)
     parser.add_argument("--second-route", default=config.SECOND_ROUTE)
@@ -294,6 +297,7 @@ def register_lesson_03(commands):
     parser.add_argument("--route", default=config.MAIN_ROUTE)
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--fresh", action="store_true", help="不接着用已有的运行，重新真跑一遍")
+    parser.add_argument("--dict-version", default="", help="字段字典版本；不给就用这版提示词配的那一版")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--lesson", type=int, default=3)
     parser.set_defaults(handler=evaluate)

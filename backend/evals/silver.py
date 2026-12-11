@@ -70,19 +70,22 @@ def agreement(main_id, second_id, conn=None):
     }
 
 
-def _ensure_run(label, route, prompt_version, concurrency, ids):
+def _ensure_run(label, route, prompt_version, concurrency, ids, dict_version=""):
     run_id = runner.find_run(GROUP, label)
     if run_id is None:
         return runner.create_run(runner.RunSpec(
             sample_set=samples.POOL, prompt_version=prompt_version, route=route, ids=ids,
-            kind="silver", group_id=GROUP, label=label, concurrency=concurrency))
+            dict_version=dict_version, kind="silver", group_id=GROUP, label=label, concurrency=concurrency))
     runner.add_items(run_id, ids)
     return run_id
 
 
 def generate(*, target=200, main_route="buyback", second_route="buyback-deepseek", prompt_version="ref",
-             concurrency=4, max_candidates=None, seed=samples.DEFAULT_SEED, progress=None):
-    """抽到有 target 份银标为止（或候选池、上限用完）。返回 stats()。"""
+             dict_version="", concurrency=4, max_candidates=None, seed=samples.DEFAULT_SEED, progress=None):
+    """抽到有 target 份银标为止（或候选池、上限用完）。返回 stats()。
+
+    dict_version 是字段字典版本，不给就用这版提示词配的那一版；要和金标预填用的是同一版。
+    """
     with db.connect() as conn:
         pool = runner.resolve_sample(samples.POOL, conn)
     limit = min(len(pool), max_candidates or len(pool))
@@ -104,13 +107,13 @@ def generate(*, target=200, main_route="buyback", second_route="buyback-deepseek
             fresh = [i for i in pool if i not in queued][:max(1, min(need, 300, room))]
         if not fresh and not unfinished:
             break
-        main_id = _ensure_run("main", main_route, prompt_version, concurrency, fresh)
+        main_id = _ensure_run("main", main_route, prompt_version, concurrency, fresh, dict_version)
         first = runner.execute(main_id, progress=progress and (lambda done, total, row: progress("主力", done, total)))
         with db.connect() as conn:
             verified = [row["announcement_id"] for row in conn.execute(
                 "SELECT announcement_id FROM eval_run_items WHERE run_id = %s AND status = 'ok' AND verified",
                 (main_id,))]
-        second_id = _ensure_run("second", second_route, prompt_version, concurrency, verified)
+        second_id = _ensure_run("second", second_route, prompt_version, concurrency, verified, dict_version)
         second = runner.execute(second_id, progress=progress and (lambda done, total, row: progress("第二家", done, total)))
         stopped = first["stop_reason"] or second["stop_reason"]
         if stopped or first["failed"] or second["failed"]:

@@ -70,6 +70,14 @@ class Target(BaseModel):
         return self
 
 
+def _usd_cny():
+    try:
+        from backend.lab import pricing
+        return float(pricing.current()["usd_cny"])
+    except Exception:  # noqa: BLE001 汇率只是给个量级，取不到就用环境变量或缺省值
+        return float(os.getenv("USD_CNY", "7.1"))
+
+
 @router.get("/options")
 def options():
     """页面上的下拉框要用的：提示词版本、路由、候选模型、字段名。"""
@@ -81,8 +89,8 @@ def options():
         "candidates": list(config.CANDIDATES),
         "fields": [{"field": name, "label": FIELD_LABELS[name]} for name in FIELDS],
         "explain": scoring.EXPLAIN,
-        # 网关记的费用是美元；页面上顺带换成人民币给个量级，汇率可用环境变量 USD_CNY 改。
-        "usd_cny": float(os.getenv("USD_CNY", "7.2")),
+        # 网关记的费用是美元；页面上顺带换成人民币给个量级。汇率用成本测算页（第 1 课）定的那个。
+        "usd_cny": _usd_cny(),
     }
 
 

@@ -7,7 +7,6 @@
 以后全量抽 6 万份也用它：python -m backend.evals extract-batch --set all --save。
 """
 
-import inspect
 import logging
 import random
 import re
@@ -22,14 +21,13 @@ from backend import extraction
 from backend.buyback import FIELDS
 from backend.common import db, llm, prompts
 from backend.extraction import ExtractionUnavailable, OriginalUnavailable
+from backend.extraction import dictionary as dictionaries
 
 from . import variants
 
 log = logging.getLogger(__name__)
 PURPOSE = "eval_extract"
 PROMPT_NAME = "buyback_extract"
-# 工作流 01 给抽取服务加的"字段字典版本"参数叫什么还没定，这里按可能的名字去认。
-DICT_PARAM_NAMES = ("dictionary_version", "dict_version", "field_dict_version", "schema_version")
 RATE_LIMIT_ATTEMPTS = 8  # 同一份连续被限流这么多次就先记失败，留给续跑
 BREAKER = 20  # 连着这么多份都失败，多半是网关或盘出了问题，整批停下
 
@@ -44,11 +42,6 @@ SILVER = "SELECT announcement_id FROM eval_silver WHERE split = ANY(%s) ORDER BY
 
 class BudgetExhausted(Exception):
     """网关说预算用完了。退避没有用，整批停下。"""
-
-
-def dict_param(function):
-    names = inspect.signature(function).parameters
-    return next((name for name in DICT_PARAM_NAMES if name in names), None)
 
 
 def resolve_sample(spec, conn):
@@ -94,9 +87,9 @@ class RunSpec:
 
 def create_run(spec: RunSpec, conn=None):
     """登记一次运行并把要跑的公告排好队，返回运行编号。"""
-    if spec.dict_version and not dict_param(extraction.extract_announcement):
-        raise ValueError("这一版抽取服务还不支持字段字典版本，先不要给 dict_version")
     prompts.get(PROMPT_NAME, spec.prompt_version)  # 版本不存在或还是占位，现在就报错
+    if spec.dict_version:
+        dictionaries.get(spec.dict_version)  # 字典版本不存在，现在就报错
 
     def run(c):
         ids = spec.ids or resolve_sample(spec.sample_set, c)
@@ -213,15 +206,16 @@ def _extract(run, announcement_id, body):
         "thinking": run["thinking"], "temperature": run["params"].get("temperature"),
         "stream": True,  # 流式才量得到首字延迟
     }
-    target = extraction.extract_pages if body is not None else extraction.extract_announcement
-    name = dict_param(target)
-    if run["dict_version"] and name:
-        options[name] = run["dict_version"]
+    # 字段字典：运行指定了版本就用它，没指定就用这版提示词配的那一版（抽取服务自己的规矩）。
     if body is None:
-        return extraction.extract_announcement(announcement_id, **options)
+        return extraction.extract_announcement(announcement_id, dictionary_version=run["dict_version"] or None,
+                                               **options)
     pages = extraction.announcement_pages(announcement_id)
     options["save"] = False
-    return extraction.extract_pages(pages, body, announcement_id=announcement_id, **options)
+    dictionary = dictionaries.get(run["dict_version"]) if run["dict_version"] \
+        else dictionaries.for_prompt(run["prompt_version"])
+    return extraction.extract_pages(pages, body, announcement_id=announcement_id, dictionary=dictionary,
+                                    **options)
 
 
 def process_one(run, announcement_id, gate, body=None, max_attempts=3):
@@ -232,7 +226,7 @@ def process_one(run, announcement_id, gate, body=None, max_attempts=3):
         attempts += 1
         try:
             result = _extract(run, announcement_id, body)
-        except (ExtractionUnavailable, OriginalUnavailable) as exc:
+        except (ExtractionUnavailable, OriginalUnavailable, dictionaries.DictionaryUnavailable) as exc:
             return {"status": "unavailable", "error": exc.detail, "attempts": attempts}
         except llm.LLMRateLimited as exc:
             if "budget" in str(exc.reason).lower():
@@ -258,7 +252,9 @@ def process_one(run, announcement_id, gate, body=None, max_attempts=3):
             "status": "ok", "attempts": attempts, "error": None, "verified": result.verified,
             "raw_verified": result.raw_verified, "fields": Jsonb(result.rendered()),
             "evidence": Jsonb(result.evidence), "problems": Jsonb(result.problems),
-            "errors": Jsonb(result.errors), "detail": Jsonb(_detail(announcement_id, result.evidence)),
+            "errors": Jsonb(result.errors),
+            "detail": Jsonb({**_detail(announcement_id, result.evidence),
+                             "_dictionary": getattr(result, "dictionary_version", None)}),
             "model": result.model, "input_tokens": result.input_tokens,
             "output_tokens": result.output_tokens, "reasoning_tokens": result.reasoning_tokens,
             "cost_usd": result.cost_usd, "ttft_ms": result.ttft_ms, "total_ms": result.total_ms,

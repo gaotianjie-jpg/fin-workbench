@@ -156,6 +156,13 @@ class Lesson04Tests(DatabaseCase):
         feedback.record("qa_answer", "7", "wrong", conn=self.conn)  # 别的对象不进这个池
         pool = checks.pending_pool(conn=self.conn)
         self.assertEqual((pool["wrong"], pool["judged"]), (2, 3))
+        # 第 2 课"抽查 10 份"点的错记在另一种对象上（一次调用），公告编号在 context 里，也进池。
+        feedback.record("buyback_run_field", "9001", "wrong", field="purpose",
+                        context={**common, "announcement_id": two, "value": "注销"}, conn=self.conn)
+        with_run = checks.pending_pool(conn=self.conn)
+        self.assertEqual((with_run["wrong"], with_run["judged"]), (3, 4))
+        self.assertEqual((with_run["items"][0]["announcement_id"], with_run["items"][0]["source"],
+                          with_run["items"][0]["title"]), (two, "抽查 10 份", "关于回购公司股份的进展公告"))
         newest = pool["items"][0]
         self.assertEqual((newest["announcement_id"], newest["label"], newest["source"]), (one, "阶段", "核验页"))
         last = pool["items"][1]
